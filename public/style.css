@@ -15,6 +15,8 @@
 }
 
 * { box-sizing: border-box; }
+/* iPhones enlarge text on their own when turned sideways; keep it as designed. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; }
 button, input { font: inherit; color: inherit; }
 .hidden { display: none !important; }
@@ -69,6 +71,48 @@ header {
   position: sticky; top: 0; z-index: 5;
 }
 header .actions { display: flex; gap: 8px; align-items: center; }
+/* Nothing in the top bar may be wider than the screen. A phone browser zooms
+   the whole page out to fit its widest element and keeps that zoom after the
+   phone is rotated back, which left everything below the bar looking shrunk.
+   So the bar wraps at any width instead of overflowing. */
+header { flex-wrap: wrap; gap: 8px 12px; }
+header .actions { flex-wrap: wrap; min-width: 0; }
+.account-switcher { min-width: 0; max-width: 100%; }
+
+/* Phones: a compact bar. Name and Sign out on the first line, the account
+   chooser (admin only) on its own line, then the four actions side by side. */
+@media (max-width: 700px) {
+  header {
+    display: grid; align-items: center; gap: 8px; padding: 8px 12px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-areas:
+      "brand brand brand logout"
+      "switch switch switch switch"
+      "archive alerts detect add";
+  }
+  header .actions { display: contents; }
+  header .brand { grid-area: brand; }
+  #logout-btn { grid-area: logout; justify-self: end; }
+  #account-switcher { grid-area: switch; }
+  #archive-btn { grid-area: archive; }
+  #alerts-wrap { grid-area: alerts; }
+  header .detection-button { grid-area: detect; }
+  #add-btn { grid-area: add; }
+  /* Only one camera is shown at a time on a phone, so the column chooser goes. */
+  header .layout-toggle { display: none; }
+  header button, header .detection-button {
+    padding: 8px 4px; font-size: 13px; white-space: nowrap; text-align: center;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  }
+  #alerts-wrap > button { width: 100%; }
+  header .detection-button { display: flex; align-items: center; justify-content: center; }
+  #logout-btn { padding: 6px 12px; }
+  header .account-switcher { display: flex; flex-wrap: nowrap; width: 100%; padding: 4px 8px; }
+  header .account-switcher.hidden { display: none; }
+  header .account-switcher select { flex: 1; width: auto; min-width: 0; max-width: none; }
+  header .alerts-dropdown { position: fixed; left: 8px; right: 8px; top: auto; width: auto; margin-top: 8px; }
+  body > main { padding: 12px; }
+}
 .account-switcher {
   display: flex; align-items: center; gap: 8px;
   padding: 4px 10px; border: 1px solid var(--accent); border-radius: 8px;
@@ -126,6 +170,24 @@ body.admin-picking #alerts { display: none !important; }
 .floorplan-controls label { margin: 0; }
 .floorplan-controls select { width: auto; min-width: 200px; }
 .floorplan-controls button { white-space: nowrap; }
+.floorplan-edit-bar { display: flex; justify-content: flex-start; margin-top: 14px; }
+.floorplan-edit-bar + .floorplan-board { margin-top: 8px; }
+#floorplan-edit[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* Locked (the default): the layout is a picture. Only the cameras, to view
+   them, and the "+ camera" buttons respond. Everything that changes the layout
+   is hidden or inert until Edit is pressed. */
+.floorplan:not(.editing) .edit-only,
+.floorplan-board:not(.editing) .plan-resize,
+.floorplan-board:not(.editing) .floorplan-building-resize,
+.floorplan-board:not(.editing) .plan-camera-position,
+.floorplan-board:not(.editing) .plan-camera-rotate,
+.floorplan-board:not(.editing) .plan-room-close { display: none; }
+.floorplan-board:not(.editing) .floorplan-building { cursor: default; touch-action: auto; }
+.floorplan-board:not(.editing) .plan-room { cursor: default; touch-action: auto; box-shadow: none; }
+.floorplan-board:not(.editing) .plan-room-name,
+.floorplan-board:not(.editing) .floorplan-building-name { pointer-events: none; cursor: default; }
+
 .floorplan-board {
   --plan-ink: #1f2937;
   --plan-paper: #f8fafc;

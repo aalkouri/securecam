@@ -583,6 +583,34 @@ field('cam-building').addEventListener('change', () => {
 field('cam-room').addEventListener('change', updatePlacementFields);
 
 // ---------- interactive building floor plan ----------
+// The layout always opens locked. While locked nothing can be moved, resized,
+// renamed or deleted: only viewing a camera and "+ camera" work. The Edit
+// button above the board unlocks it until it is pressed again or the page is
+// reloaded.
+const planSection = document.getElementById('floorplan');
+const planEditButton = document.getElementById('floorplan-edit');
+let planEditing = false;
+
+function setPlanEditing(on) {
+  planEditing = Boolean(on);
+  planSection.classList.toggle('editing', planEditing);
+  planBoard.classList.toggle('editing', planEditing);
+  planEditButton.textContent = planEditing ? 'Done' : 'Edit';
+  planEditButton.setAttribute('aria-pressed', String(planEditing));
+  planEditButton.title = planEditing ? 'Lock the layout again' : 'Move, resize, rename or delete rooms and cameras';
+  document.getElementById('floorplan-hint-locked').classList.toggle('hidden', planEditing);
+  document.getElementById('floorplan-hint-editing').classList.toggle('hidden', !planEditing);
+  // Rooms and the building take keyboard focus (arrow keys move them) only
+  // while they can be edited.
+  for (const el of [planOutline, planOutlineResize, ...planBoard.querySelectorAll('.plan-room, .plan-resize')]) {
+    if (planEditing) el.tabIndex = 0; else el.removeAttribute('tabindex');
+  }
+  for (const el of planBoard.querySelectorAll('.plan-room-name, .floorplan-building-name')) {
+    el.tabIndex = planEditing ? 0 : -1;
+  }
+}
+planEditButton.addEventListener('click', () => setPlanEditing(!planEditing));
+
 const PLAN_TITLE_CUSHION_PX = 16;
 let measuredMinRoomPixels = null;
 let planResizeTimer = null;
@@ -779,6 +807,7 @@ async function saveBuildingLayout(building, layout) {
 }
 
 function startBuildingDrag(e) {
+  if (!planEditing) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
   if (e.target.closest('button, .plan-resize, .plan-room, .plan-camera')) return;
   e.preventDefault();
@@ -823,6 +852,7 @@ function startBuildingDrag(e) {
 }
 
 function startBuildingResize(e) {
+  if (!planEditing) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
   e.preventDefault();
   e.stopPropagation();
@@ -866,6 +896,7 @@ function startBuildingResize(e) {
 
 planOutline.addEventListener('pointerdown', startBuildingDrag);
 planOutline.addEventListener('keydown', (e) => {
+  if (!planEditing) return;
   if (e.target !== planOutline) return;
   const step = e.shiftKey ? 5 : 1;
   let dx = 0;
@@ -885,6 +916,7 @@ planOutline.addEventListener('keydown', (e) => {
 });
 planOutlineResize.addEventListener('pointerdown', startBuildingResize);
 planOutlineResize.addEventListener('keydown', (e) => {
+  if (!planEditing) return;
   const step = e.shiftKey ? 5 : 1;
   let dx = 0;
   let dy = 0;
@@ -1049,6 +1081,7 @@ async function saveCameraMarker(id, marker) {
 }
 
 async function rotateCameraMarker(id) {
+  if (!planEditing) return;
   const camera = cameras.find((c) => c.id === id);
   if (!camera) return;
   const marker = markerOf(camera);
@@ -1062,6 +1095,7 @@ async function rotateCameraMarker(id) {
 
 // The top-left circle steps the marker through its twelve edge positions.
 async function cycleCameraPosition(id) {
+  if (!planEditing) return;
   const camera = cameras.find((c) => c.id === id);
   const el = planCameraEls.get(id);
   if (!camera || !el) return;
@@ -1199,6 +1233,7 @@ function renderFloorplanRooms() {
     nameButton.addEventListener('pointerdown', (e) => e.stopPropagation());
     nameButton.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!planEditing) return;
       openRename('room', room);
     });
     const addButton = el.querySelector('.plan-add-cam');
@@ -1213,6 +1248,7 @@ function renderFloorplanRooms() {
     closeButton.addEventListener('pointerdown', (e) => e.stopPropagation());
     closeButton.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!planEditing) return;
       deleteRoomFromPlan(room);
     });
     const resizeHandle = el.querySelector('.plan-resize');
@@ -1228,6 +1264,7 @@ function renderFloorplanRooms() {
     el.addEventListener('keydown', (e) => handleRoomKeys(e, room, el));
     planRoomsEl.appendChild(el);
   }
+  setPlanEditing(planEditing);
 }
 
 async function saveRoomLayout(room, layout) {
@@ -1244,6 +1281,7 @@ async function saveRoomLayout(room, layout) {
 }
 
 function startRoomDrag(e, room, el) {
+  if (!planEditing) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
   if (e.target.closest('button, .plan-camera')) return;
   e.preventDefault();
@@ -1288,6 +1326,7 @@ function startRoomDrag(e, room, el) {
 }
 
 function startRoomResize(e, room, el) {
+  if (!planEditing) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
   e.preventDefault();
   const bounds = planRoomsEl.getBoundingClientRect();
@@ -1331,6 +1370,7 @@ function startRoomResize(e, room, el) {
 }
 
 function handleResizeKeys(e, room, el) {
+  if (!planEditing) return;
   const step = e.shiftKey ? 5 : 1;
   let dx = 0;
   let dy = 0;
@@ -1350,6 +1390,7 @@ function handleResizeKeys(e, room, el) {
 }
 
 function handleRoomKeys(e, room, el) {
+  if (!planEditing) return;
   if (e.target.closest('button')) return;
   const step = e.shiftKey ? 5 : 1;
   let dx = 0;
@@ -1370,6 +1411,7 @@ function handleRoomKeys(e, room, el) {
 }
 
 function openRoomDialog() {
+  if (!planEditing) return;
   const building = currentPlanBuilding();
   if (!building) return;
   roomError.textContent = '';
@@ -1458,6 +1500,7 @@ function openRename(type, item) {
 }
 
 planOutlineName.addEventListener('click', () => {
+  if (!planEditing) return;
   const building = currentPlanBuilding();
   if (building) openRename('building', building);
 });

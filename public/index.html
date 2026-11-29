@@ -68,28 +68,33 @@
     <p class="feed-hint" id="feed-hint">Click a camera below to show its feed here.</p>
     <div class="grid" id="grid"></div>
 
-    <!-- Interactive building layout. Rooms and camera markers are draggable,
-         the black outline resizes, and the green area is for outside cameras. -->
+    <!-- Building layout. It opens locked: a picture of the building where only
+         the cameras (to view them) and the "+ camera" buttons respond. The Edit
+         button unlocks moving, resizing, renaming and deleting. -->
     <section class="floorplan panel" id="floorplan" aria-labelledby="floorplan-title">
       <div class="floorplan-head">
         <div>
           <h2 id="floorplan-title">Building layout</h2>
-          <p class="hint">Click a camera below to show its feed at the top. Its top-left circle
-            steps it through twelve edge positions; its top-right circle rotates it. Drag rooms to
-            move them, use the corner icons to resize, or click a title to rename.</p>
+          <p class="hint" id="floorplan-hint-locked">Click a camera below to show its feed at the top.
+            Press Edit to change the layout.</p>
+          <p class="hint hidden" id="floorplan-hint-editing">Drag the building or a room to move it and use the
+            corner icons to resize. Click a title to rename. A camera's top-left circle steps it through
+            twelve edge positions; its top-right circle rotates it.</p>
         </div>
         <div class="floorplan-controls">
           <label for="floorplan-building">Building</label>
           <select id="floorplan-building" aria-label="Select building"></select>
-          <button type="button" id="floorplan-add-room">+ Room</button>
+          <button type="button" class="edit-only" id="floorplan-add-room">+ Room</button>
         </div>
+      </div>
+      <div class="floorplan-edit-bar">
+        <button type="button" id="floorplan-edit" aria-pressed="false">Edit</button>
       </div>
       <div class="floorplan-board" id="floorplan-board">
         <span class="floorplan-outside-label" id="floorplan-outside-label">Outside</span>
         <button type="button" class="plan-outside-add" id="floorplan-add-outside">+ Outside Camera</button>
         <div class="floorplan-outside-markers" id="floorplan-outside-markers"></div>
-        <div class="floorplan-building" id="floorplan-outline" role="group" tabindex="0"
-          aria-label="Building. Drag to move, corner icon to resize." title="Drag to move the building">
+        <div class="floorplan-building" id="floorplan-outline" role="group" aria-label="Building">
           <button type="button" class="floorplan-building-name" id="floorplan-outline-name" title="Rename building"></button>
           <div class="floorplan-rooms" id="floorplan-rooms"></div>
           <p class="floorplan-empty hidden" id="floorplan-empty">No rooms in this building yet. Add a room to start your layout.</p>
@@ -319,7 +324,7 @@
   </dialog>
 
   <template id="room-template">
-    <div class="plan-room" role="group" tabindex="0">
+    <div class="plan-room" role="group">
       <div class="plan-room-head">
         <button type="button" class="plan-room-name" title="Rename room"></button>
         <span class="plan-room-tools">
@@ -336,7 +341,7 @@
   </template>
 
   <template id="camera-marker-template">
-    <div class="plan-camera" role="group" tabindex="0" aria-label="Camera. Click to view, top-left circle moves it, top-right circle rotates it.">
+    <div class="plan-camera" role="group" tabindex="0" aria-label="Camera. Click to view.">
       <button type="button" class="plan-camera-position" title="Move camera right to the next position" aria-label="Move camera right to the next position">→</button>
       <button type="button" class="plan-camera-rotate" title="Rotate camera clockwise" aria-label="Rotate camera clockwise">↻</button>
       <span class="plan-camera-icon" aria-hidden="true"><img src="/camera-marker.png" alt=""></span>

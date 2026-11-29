@@ -145,6 +145,23 @@ where the owner names objects and browses sightings. Embeddings are only stored
 server-side — API responses never include them. Model files are downloaded once
 from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
 
+## Building layout lock and phone top bar
+
+- The building layout (floor plan) **always opens locked**: `planEditing` in
+  `public/app.js` starts false on every page load. Locked, it is a picture:
+  only clicking a camera (to view it), "+ camera" and "+ Outside Camera" work.
+  The **Edit** button above the board (`setPlanEditing`) shows the resize
+  icons, the cameras' move/rotate circles, the room ✕ and "+ Room", and enables
+  dragging and renaming. Every handler that changes the layout starts with
+  `if (!planEditing) return;` and the controls are hidden by
+  `.floorplan-board:not(.editing)` rules. A new layout control needs both.
+- **Nothing in the top bar may be wider than the screen.** A phone browser
+  zooms the whole page out to fit its widest element and keeps that zoom after
+  rotation (the bar was 1034px wide on a 440px iPhone, so everything below it
+  looked shrunk). The bar wraps at any width, and at 700px or less it becomes
+  a three-line grid (`header` rules in `style.css`). A new top-bar button
+  needs a `grid-area` there.
+
 ## Rules that must hold
 
 - **Never send camera passwords to the browser.** `publicCamera()` is the only
