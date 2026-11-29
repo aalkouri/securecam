@@ -298,6 +298,22 @@
     </form>
   </dialog>
 
+  <!-- Opened by "+ Add New..." at the bottom of the Building list. -->
+  <dialog id="building-dialog">
+    <form method="dialog" id="building-form">
+      <h2>Add a building</h2>
+      <label for="building-name">Building name</label>
+      <input type="text" id="building-name" placeholder="Main House, Workshop, Office…" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9 \-]*" title="Letters, numbers, spaces and hyphens only" required>
+      <div class="error" id="building-error" role="alert"></div>
+      <div class="row">
+        <div class="right">
+          <button type="button" id="building-cancel">Cancel</button>
+          <button type="submit" class="primary">Next</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="rename-dialog">
     <form method="dialog" id="rename-form">
       <h2 id="rename-title">Rename</h2>

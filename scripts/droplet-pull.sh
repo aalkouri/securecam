@@ -39,7 +39,15 @@ curl -fsSL --max-time 90 "https://codeload.github.com/$REPO/tar.gz/$SHA" -o "$TM
 mkdir "$TMP/src"; tar xzf "$TMP/src.tgz" -C "$TMP/src" --strip-components=1
 cd "$TMP/src"
 for f in server/*.js public/*.js; do node --check "$f"; done
-npm ci --omit=dev --silent
+# Installing packages needs more memory than this small droplet has to spare
+# while the app is running (npm was killed, exit 137). When the package list
+# has not changed, reuse the installed copy through hard links instead.
+if [ -d "$APP/node_modules" ] && cmp -s package-lock.json "$APP/package-lock.json"; then
+  cp -al "$APP/node_modules" node_modules
+  echo "packages unchanged, reused"
+else
+  npm ci --omit=dev --silent
+fi
 cd "$STATE"
 
 up() {

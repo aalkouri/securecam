@@ -162,6 +162,29 @@ from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
   a three-line grid (`header` rules in `style.css`). A new top-bar button
   needs a `grid-area` there.
 
+## Building layout: no overlaps, adding buildings
+
+- **Nothing on the plan may overlap** (the owner's rule): cameras, their
+  names, room titles and buttons, rooms, the building title, the outside
+  area. `planOverlaps()` in `public/app.js` measures every such problem and
+  `planChangeFits(el, apply)` keeps a move or resize only if it creates no new
+  overlap and makes no existing one worse. Every drag, resize and arrow-key
+  handler goes through it (`roomFitsCameras`, `buildingFitsContents`). An
+  overlap that already exists never traps the user: moving apart is allowed.
+- **Never write `el.setAttribute('style', ...)` or build HTML with
+  `style="..."`.** The CSP (`style-src 'self'`) silently ignores it. That is
+  how refused moves used to stay on screen and get things overlapping. Use
+  `el.style.setProperty(...)` / `el.style.x = ...`, which the CSP allows.
+- Only an accepted position is kept in the drag state, so a refused one can
+  never be saved on pointer-up.
+- New rooms go to the first free spot (`freeRoomSlot` in `server/database.js`),
+  never on top of an existing room. New cameras start in the middle band of
+  their room, clear of the title and buttons.
+- The Building list ends with **"+ Add New..."** (`PLAN_ADD_BUILDING`): it
+  asks for a name, creates the building and switches to it (empty, centred on
+  the grass by the server's default layout). It works while the layout is
+  locked, like "+ camera".
+
 ## Rules that must hold
 
 - **Never send camera passwords to the browser.** `publicCamera()` is the only

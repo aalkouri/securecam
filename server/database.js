@@ -439,6 +439,29 @@ export function createBuilding(value, ownerId) {
   return { ...building, rooms: [] };
 }
 
+// Where a new room goes: the first spot, scanning left to right and top to
+// bottom, where it touches no room that is already there. Smaller sizes are
+// tried when the building is getting full. (The old rule placed room N in the
+// N-th cell of an ideal grid, which landed on top of rooms created earlier.)
+function freeRoomSlot(existing) {
+  const gap = 2;
+  const clear = (slot) => existing.every((room) => slot.x + slot.w + gap <= room.x
+    || room.x + room.w + gap <= slot.x
+    || slot.y + slot.h + gap <= room.y
+    || room.y + room.h + gap <= slot.y);
+  const top = ROOM_LIMITS.minY + 6; // below the building's title
+  for (const [w, h] of [[44, 30], [28, 24], [20, 20], [ROOM_LIMITS.minW, ROOM_LIMITS.minH]]) {
+    for (let y = top; y + h <= 96; y += 2) {
+      for (let x = 4; x + w <= 96; x += 2) {
+        const slot = { x, y, w, h };
+        if (clear(slot)) return slot;
+      }
+    }
+  }
+  // Completely full: the owner will have to make space by hand.
+  return { x: 6, y: 20, w: 28, h: 24 };
+}
+
 export function createRoom(buildingId, value, ownerId) {
   if (!ownsBuilding(buildingId, ownerId)) throw new Error('Building not found');
   const name = placementName(value, 'Room');
@@ -446,8 +469,9 @@ export function createRoom(buildingId, value, ownerId) {
     .get(buildingId, name)) {
     throw new Error('A room with that name already exists in this building');
   }
-  const count = db.prepare('SELECT COUNT(*) AS total FROM rooms WHERE building_id = ?').get(buildingId).total;
-  const slot = roomLayouts(count + 1)[count] || { x: 6, y: 20, w: 28, h: 24 };
+  const existing = db.prepare(`SELECT x, y, w, h FROM rooms WHERE building_id = ?
+    AND x IS NOT NULL AND y IS NOT NULL AND w IS NOT NULL AND h IS NOT NULL`).all(buildingId);
+  const slot = freeRoomSlot(existing);
   const room = { id: crypto.randomUUID(), buildingId, name, ...slot };
   db.prepare(`INSERT INTO rooms (id, building_id, name, created_at, x, y, w, h)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -600,7 +624,9 @@ function defaultMarker(placement) {
   if (placement.outside) {
     return { x: 7 + (siblings % 2) * 7, y: 38 + Math.floor(siblings / 2) * 16 };
   }
-  return { x: 25 + (siblings % 3) * 25, y: 30 + Math.floor(siblings / 3) * 20 };
+  // Start in the middle band of the room: the top is taken by the room's name
+  // and ✕, the bottom by its "+ camera" button and resize corner.
+  return { x: 20 + (siblings % 3) * 30, y: 55 + (Math.floor(siblings / 3) % 2) * 20 };
 }
 
 export function setCameraPlacement(cameraId, placement) {

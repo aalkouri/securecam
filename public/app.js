@@ -633,8 +633,14 @@ function minRoomPixels() {
   const box = sample.getBoundingClientRect();
   const add = sample.querySelector('.plan-add-cam').getBoundingClientRect();
   const close = sample.querySelector('.plan-room-close').getBoundingClientRect();
+  // Width: room for the + camera button, and for a short title beside the ✕.
+  // (The ✕ sits at the right edge of whatever width the sample is given, so
+  // its position must not be used: that made every room at least as wide as
+  // the 320px sample and pushed rooms into each other on small screens.)
+  // The ✕ is hidden while the layout is locked, so its size is a constant.
+  const closeWidth = close.width || 22;
   measuredMinRoomPixels = {
-    w: Math.max(120, Math.ceil(Math.max(add.right, close.right) - box.left + 16)),
+    w: Math.max(120, Math.ceil(add.width + 24), Math.ceil(closeWidth + 84)),
     h: Math.max(88, Math.ceil(add.bottom - box.top + 16)),
   };
   sample.remove();
@@ -718,12 +724,20 @@ function constrainBuildingLayout(layout) {
   };
 }
 
+// The last entry of the Building list. Choosing it asks for a name and opens
+// the new, empty building.
+const PLAN_ADD_BUILDING = '__add__';
+let planShowBuildingId = null; // a building to switch to on the next render
+
 function renderFloorplan() {
   const remembered = localStorage.getItem('securecam.building');
-  const wanted = planSelect.value || remembered || buildings[0]?.id || '';
-  planSelect.innerHTML = buildings.length
+  const selected = planSelect.value === PLAN_ADD_BUILDING ? '' : planSelect.value;
+  const wanted = planShowBuildingId || selected || remembered || buildings[0]?.id || '';
+  planShowBuildingId = null;
+  planSelect.innerHTML = (buildings.length
     ? buildings.map((building) => `<option value="${esc(building.id)}">${esc(building.name)}</option>`).join('')
-    : '<option value="">No buildings</option>';
+    : '<option value="">No buildings</option>')
+    + `<option value="${PLAN_ADD_BUILDING}">+ Add New...</option>`;
   const chosen = buildings.some((building) => building.id === wanted) ? wanted : (buildings[0]?.id || '');
   planSelect.value = chosen;
   if (chosen) localStorage.setItem('securecam.building', chosen);
@@ -745,47 +759,102 @@ function updateFloorplanCounts() {
 
 // A room must leave every camera marker inside it clear. Returning false
 // blocks the drag/resize and the saved layout is left untouched.
-function roomFitsCameras(el, layout) {
-  const original = el.getAttribute('style');
-  setRoomVars(el, layout);
-  const ok = [...el.querySelectorAll('.plan-camera')].every((marker) => {
-    const room = el.getBoundingClientRect();
-    const box = marker.getBoundingClientRect();
-    return box.left >= room.left && box.right <= room.right
-      && box.top >= room.top && box.bottom <= room.bottom;
+// Everything on the plan that is touching or overlapping something it should
+// not: a map from a label to how bad it is (overlapping area, or how far
+// something sticks out, in pixels). Cameras, their names, room titles, the room buttons,
+// the rooms themselves, the building's title and the outside area all count.
+function planOverlaps() {
+  const found = new Map();
+  const rect = (el) => el.getBoundingClientRect();
+  const shared = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+    * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  const sticksOut = (inner, outer) => Math.max(0, outer.left - inner.left) + Math.max(0, inner.right - outer.right)
+    + Math.max(0, outer.top - inner.top) + Math.max(0, inner.bottom - outer.bottom);
+  const shown = (el) => Boolean(el) && el.isConnected && el.getClientRects().length > 0;
+  const label = (el) => el.dataset.roomId || el.dataset.cameraId || el.id || el.className.split(' ')[0];
+  const inside = (inner, outer) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
+    && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+  const touching = (a, b, kind) => {
+    if (shown(a) && shown(b) && rectsOverlap(rect(a), rect(b), 0)) {
+      found.set(`${kind}:${[label(a), label(b)].sort().join('|')}`, shared(rect(a), rect(b)));
+    }
+  };
+
+  const building = rect(planOutline);
+  const rooms = [...planRoomsEl.querySelectorAll('.plan-room')];
+  rooms.forEach((room, i) => {
+    const box = rect(room);
+    if (!inside(box, building)) found.set(`room-outside-building:${label(room)}`, sticksOut(box, building));
+    touching(room, planOutlineName, 'room-on-building-title');
+    for (const other of rooms.slice(i + 1)) touching(room, other, 'rooms');
+
+    const controls = ['.plan-room-name', '.plan-room-close', '.plan-add-cam', '.plan-resize']
+      .map((selector) => room.querySelector(selector)).filter(shown);
+    controls.forEach((control, j) => {
+      if (!inside(rect(control), box)) found.set(`control-outside-room:${label(room)}:${label(control)}`, sticksOut(rect(control), box));
+      for (const other of controls.slice(j + 1)) {
+        if (rectsOverlap(rect(control), rect(other), 0)) {
+          found.set(`controls:${label(room)}:${label(control)}|${label(other)}`, shared(rect(control), rect(other)));
+        }
+      }
+    });
+
+    const markers = [...room.querySelectorAll('.plan-camera')];
+    markers.forEach((marker, j) => {
+      if (!inside(rect(marker), box)) found.set(`camera-outside-room:${label(marker)}`, sticksOut(rect(marker), box));
+      for (const control of controls) {
+        if (rectsOverlap(rect(marker), rect(control), 0)) {
+          found.set(`camera-on-control:${label(marker)}:${label(control)}`, shared(rect(marker), rect(control)));
+        }
+      }
+      for (const other of markers.slice(j + 1)) touching(marker, other, 'cameras');
+    });
   });
-  if (!ok && original !== null) el.setAttribute('style', original);
+
+  const outside = [...planOutsideMarkers.querySelectorAll('.plan-camera')];
+  outside.forEach((marker, j) => {
+    if (rectsOverlap(rect(marker), building, 0)) found.set(`outside-camera-on-building:${label(marker)}`, shared(rect(marker), building));
+    touching(marker, planOutsideAdd, 'outside-camera-on-button');
+    touching(marker, planOutsideLabel, 'outside-camera-on-label');
+    for (const other of outside.slice(j + 1)) touching(marker, other, 'cameras');
+  });
+  if (rectsOverlap(building, rect(planOutsideAdd), 0)) found.set('building-on-outside-button', shared(building, rect(planOutsideAdd)));
+  if (rectsOverlap(building, rect(planOutsideLabel), 0)) found.set('building-on-outside-label', shared(building, rect(planOutsideLabel)));
+  return found;
+}
+
+// Try a move or resize. It is kept only if it creates no new overlap and makes
+// no existing one worse; otherwise the element goes back and false is
+// returned. (An overlap that already exists, say from a much smaller screen,
+// never traps the user: they can still move things apart.)
+function planChangeFits(el, apply) {
+  // Positions live in these CSS variables. They must be put back one by one:
+  // the page's security policy (no inline styles) silently ignores
+  // setAttribute('style', ...), which is how refused moves used to stay on
+  // screen and leave things overlapping.
+  const names = ['--x', '--y', '--w', '--h'];
+  const original = names.map((name) => el.style.getPropertyValue(name));
+  const before = planOverlaps();
+  apply();
+  const ok = [...planOverlaps()].every(([problem, amount]) => before.has(problem)
+    && amount <= before.get(problem) + 0.5);
+  if (!ok) {
+    names.forEach((name, i) => {
+      if (original[i]) el.style.setProperty(name, original[i]);
+      else el.style.removeProperty(name);
+    });
+  }
   return ok;
+}
+
+function roomFitsCameras(el, layout) {
+  return planChangeFits(el, () => setRoomVars(el, layout));
 }
 
 // The black outline may grow around its rooms, but it can never shrink across
 // a room or inside camera, cover an outside camera, or cover the outside button.
 function buildingFitsContents(layout) {
-  const original = planOutline.getAttribute('style');
-  setBuildingVars(layout);
-  const box = planOutline.getBoundingClientRect();
-  const contains = (other) => other.left >= box.left && other.right <= box.right
-    && other.top >= box.top && other.bottom <= box.bottom;
-  let ok = true;
-  for (const el of planRoomsEl.querySelectorAll('.plan-room')) {
-    if (!contains(el.getBoundingClientRect())) { ok = false; break; }
-  }
-  if (ok) {
-    for (const el of planCameraEls.values()) {
-      if (!el.isConnected) continue;
-      const other = el.getBoundingClientRect();
-      if (el.parentElement === planOutsideMarkers) {
-        if (rectsOverlap(box, other, 0)) { ok = false; break; }
-      } else if (!contains(other)) {
-        ok = false;
-        break;
-      }
-    }
-  }
-  if (ok && rectsOverlap(box, planOutsideAdd.getBoundingClientRect(), 0)) ok = false;
-  if (ok && rectsOverlap(box, planOutsideLabel.getBoundingClientRect(), 0)) ok = false;
-  if (!ok && original !== null) planOutline.setAttribute('style', original);
-  return ok;
+  return planChangeFits(planOutline, () => setBuildingVars(layout));
 }
 
 async function saveBuildingLayout(building, layout) {
@@ -1301,11 +1370,16 @@ function startRoomDrag(e, room, el) {
     if (!drag || ev.pointerId !== drag.id) return;
     const dx = (ev.clientX - drag.startX) / drag.bounds.width * 100;
     const dy = (ev.clientY - drag.startY) / drag.bounds.height * 100;
-    drag.layout.x = planPercent(drag.origin.x + dx, 0, 100 - drag.layout.w);
-    drag.layout.y = planPercent(drag.origin.y + dy, drag.limits.minY, 100 - drag.layout.h);
+    // Only a position that was accepted is remembered, so a refused move can
+    // never be the one that gets saved when the pointer is released.
+    const wanted = {
+      ...drag.layout,
+      x: planPercent(drag.origin.x + dx, 0, 100 - drag.layout.w),
+      y: planPercent(drag.origin.y + dy, drag.limits.minY, 100 - drag.layout.h),
+    };
+    if (!roomFitsCameras(drag.el, wanted)) return;
+    drag.layout = wanted;
     if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) drag.moved = true;
-    if (!roomFitsCameras(drag.el, drag.layout)) return;
-    setRoomVars(drag.el, drag.layout);
   };
 
   const onEnd = (ev) => {
@@ -1345,11 +1419,15 @@ function startRoomResize(e, room, el) {
     if (!resize || ev.pointerId !== resize.id) return;
     const dx = (ev.clientX - resize.startX) / resize.bounds.width * 100;
     const dy = (ev.clientY - resize.startY) / resize.bounds.height * 100;
-    resize.layout.w = planPercent(resize.origin.w + dx, resize.limits.minW, 100 - resize.origin.x);
-    resize.layout.h = planPercent(resize.origin.h + dy, resize.limits.minH, 100 - resize.origin.y);
+    // As with dragging: a refused size is never kept, so it cannot be saved.
+    const wanted = {
+      ...resize.layout,
+      w: planPercent(resize.origin.w + dx, resize.limits.minW, 100 - resize.origin.x),
+      h: planPercent(resize.origin.h + dy, resize.limits.minH, 100 - resize.origin.y),
+    };
+    if (!roomFitsCameras(resize.el, wanted)) return;
+    resize.layout = wanted;
     if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) resize.moved = true;
-    if (!roomFitsCameras(resize.el, resize.layout)) return;
-    setRoomVars(resize.el, resize.layout);
   };
 
   const onEnd = (ev) => {
@@ -1421,7 +1499,46 @@ function openRoomDialog() {
   roomNameInput.focus();
 }
 
+const buildingDialog = document.getElementById('building-dialog');
+const buildingForm = document.getElementById('building-form');
+const buildingNameInput = document.getElementById('building-name');
+const buildingError = document.getElementById('building-error');
+
+document.getElementById('building-cancel').addEventListener('click', () => buildingDialog.close());
+buildingForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = buildingNameInput.value.trim();
+  if (!name) {
+    buildingError.textContent = 'Enter a building name.';
+    return;
+  }
+  const button = buildingForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  buildingError.textContent = '';
+  try {
+    const created = await api('/api/buildings', { method: 'POST', body: JSON.stringify({ name }) });
+    buildingDialog.close();
+    // Go straight to the new building: an empty outline centred on the grass.
+    planShowBuildingId = created.id;
+    await loadPlacements();
+  } catch (err) {
+    buildingError.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
 planSelect.addEventListener('change', () => {
+  if (planSelect.value === PLAN_ADD_BUILDING) {
+    // Keep showing the building that was open while the name is asked for.
+    const open = localStorage.getItem('securecam.building');
+    planSelect.value = buildings.some((building) => building.id === open) ? open : (buildings[0]?.id || '');
+    buildingError.textContent = '';
+    buildingNameInput.value = '';
+    buildingDialog.showModal();
+    buildingNameInput.focus();
+    return;
+  }
   localStorage.setItem('securecam.building', planSelect.value);
   const building = currentPlanBuilding();
   planOutlineName.textContent = building?.name || '';
