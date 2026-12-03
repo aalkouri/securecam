@@ -443,6 +443,7 @@ dialog .row { flex-wrap: wrap; }
 }
 .onboarding-panel section { display: flex; flex-direction: column; gap: 12px; }
 .onboarding-panel label { margin: 0; font-size: 14px; font-weight: 600; }
+.onboarding-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .onboarding-panel input { width: 100%; }
 .onboarding-photo, .onboarding-carousel {
   width: 100%; height: 230px; border: 1px solid var(--border);
