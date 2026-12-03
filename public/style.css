@@ -468,7 +468,8 @@ dialog .row { flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   .onboarding-carousel-track { animation: none; }
 }
-.onboarding-actions { margin-top: 16px; display: flex; justify-content: flex-end; }
+.onboarding-actions { margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px; }
+.onboarding-actions #onboarding-back { margin-right: auto; }
 .onboarding-summary {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   background: var(--bg); border: 1px solid var(--border); border-radius: 10px;

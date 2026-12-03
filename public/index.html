@@ -162,9 +162,9 @@
     <div class="onboarding-panel">
       <section id="onboarding-step-1">
         <img class="onboarding-photo" src="/onboarding/building.jpg" alt="A building">
-        <p class="onboarding-note">SecureCam lets you setup multiple buildings with multiple cameras, enter the name of your first building that you will connect your first camera to. (you can add more later)</p>
+        <p class="onboarding-note">SecureCam lets you setup multiple buildings with multiple cameras, <strong>enter the name of your first building that you will connect your first camera to. (you can add more later)</strong></p>
         <label for="onboarding-building-name">Building name</label>
-        <input type="text" id="onboarding-building-name" placeholder="Building name" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9 \-]*" title="Letters, numbers, spaces and hyphens only">
+        <input type="text" id="onboarding-building-name" placeholder="City, business name, street name, etc..." maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9 \-]*" title="Letters, numbers, spaces and hyphens only">
       </section>
 
       <section id="onboarding-step-2" class="hidden">
@@ -178,12 +178,14 @@
             <img src="/onboarding/room-dining.jpg" alt="Dining room">
           </div>
         </div>
+        <p class="onboarding-note">SecureCam can provide a layout of your entire house to easily track different cameras in different rooms or outside areas. <strong>Enter the name of the room or outside area that this first camera will be in.</strong></p>
         <label for="onboarding-room-name">Room name</label>
-        <input type="text" id="onboarding-room-name" placeholder="Room name" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9 \-]*" title="Letters, numbers, spaces and hyphens only">
+        <input type="text" id="onboarding-room-name" placeholder="Kitchen, Backyard, Garage, etc..." maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9 \-]*" title="Letters, numbers, spaces and hyphens only">
       </section>
 
       <div class="error" id="onboarding-error" role="alert"></div>
       <div class="onboarding-actions">
+        <button type="button" id="onboarding-back" class="hidden">Back</button>
         <button type="button" class="primary" id="onboarding-next">Next</button>
       </div>
     </div>

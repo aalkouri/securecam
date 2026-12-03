@@ -429,6 +429,7 @@ const onboardingState = { active: false, step: 1, building: null };
 const onboardingEl = document.getElementById('onboarding');
 const onboardingError = document.getElementById('onboarding-error');
 const onboardingNext = document.getElementById('onboarding-next');
+const onboardingBack = document.getElementById('onboarding-back');
 
 function setBehindInert(inert) {
   // Make every screen element outside the guide unreachable by mouse or
@@ -441,6 +442,7 @@ function setBehindInert(inert) {
 
 function renderOnboarding() {
   onboardingNext.textContent = onboardingState.step === 1 ? 'Next' : 'Finish';
+  onboardingBack.classList.toggle('hidden', onboardingState.step === 1);
   onboardingError.textContent = '';
   field('onboarding-step-1').classList.toggle('hidden', onboardingState.step !== 1);
   field('onboarding-step-2').classList.toggle('hidden', onboardingState.step !== 2);
@@ -472,12 +474,19 @@ async function advanceOnboarding() {
   if (!onboardingState.active) return;
   onboardingError.textContent = '';
   onboardingNext.disabled = true;
+  onboardingBack.disabled = true;
   try {
     if (onboardingState.step === 1) {
       const name = field('onboarding-building-name').value.trim();
       if (!name) throw new Error('Enter a building name to continue.');
       if (!validPlainName(name)) throw new Error('Use letters, numbers, spaces and hyphens only.');
-      const building = await api('/api/buildings', { method: 'POST', body: JSON.stringify({ name }) });
+      // The building is created as soon as this step is done, so coming back
+      // from the room step renames it rather than creating a second one.
+      const building = onboardingState.building
+        ? await api(`/api/buildings/${encodeURIComponent(onboardingState.building.id)}`, {
+          method: 'PUT', body: JSON.stringify({ name }),
+        })
+        : await api('/api/buildings', { method: 'POST', body: JSON.stringify({ name }) });
       onboardingState.building = building;
       onboardingState.step = 2;
       field('onboarding-room-name').value = '';
@@ -501,10 +510,23 @@ async function advanceOnboarding() {
     onboardingError.textContent = err.message;
   } finally {
     onboardingNext.disabled = false;
+    onboardingBack.disabled = false;
   }
 }
 
+function backOnboarding() {
+  if (!onboardingState.active || onboardingState.step === 1) return;
+  onboardingState.step = 1;
+  onboardingError.textContent = '';
+  renderOnboarding();
+  // The building name was never cleared, so it is still there to edit.
+  const input = field('onboarding-building-name');
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
 onboardingNext.addEventListener('click', () => { advanceOnboarding(); });
+onboardingBack.addEventListener('click', () => { backOnboarding(); });
 for (const id of ['onboarding-building-name', 'onboarding-room-name']) {
   field(id).addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
