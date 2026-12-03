@@ -5,6 +5,20 @@ const noticeEl = document.getElementById('notice');
 const mode = form.dataset.mode;
 const show = (id) => document.getElementById(id)?.classList.remove('hidden');
 
+// Shown on the sign-in page when the password is right but the address has
+// not been confirmed yet.
+const confirmState = document.getElementById('confirm-state');
+let unverifiedEmail = '';
+
+function showConfirmState(email) {
+  if (!confirmState) return;
+  unverifiedEmail = email || '';
+  const target = document.getElementById('confirm-email');
+  if (target) target.textContent = email || 'your email address';
+  form.classList.add('hidden');
+  confirmState.classList.remove('hidden');
+}
+
 const NOTICES = {
   badlink: 'That link has expired or was already used. Sign in, or use "Forgot password" for a new one.',
   google: 'Google sign-in did not complete. Please try again.',
@@ -34,7 +48,6 @@ function finish(text) {
   }
   if (info.mail) {
     show('forgot-link');
-    if (mode === 'signup') show('resend-btn');
   }
   if (info.signup) show('signup-link');
   if (mode === 'forgot' && !info.mail) finish('This server cannot send email, so passwords cannot be reset here.');
@@ -72,7 +85,11 @@ form.addEventListener('submit', async (e) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      errorEl.textContent = data.error || 'Something went wrong';
+      if (data.code === 'unverified' && mode === 'login') {
+        showConfirmState(body.email);
+      } else {
+        errorEl.textContent = data.error || 'Something went wrong';
+      }
     } else if (mode === 'forgot') {
       finish('If that email has an account, a reset link is on its way. It works for 1 hour.');
     } else if (mode === 'setup' || (mode === 'signup' && !data.signedIn)) {
@@ -88,21 +105,36 @@ form.addEventListener('submit', async (e) => {
 });
 
 document.getElementById('resend-btn')?.addEventListener('click', async () => {
-  errorEl.textContent = '';
-  const email = document.getElementById('email').value.trim();
+  const button = document.getElementById('resend-btn');
+  const resendNotice = document.getElementById('resend-notice');
+  const email = unverifiedEmail || document.getElementById('email')?.value.trim() || '';
+  if (resendNotice) resendNotice.classList.add('hidden');
   if (!email) {
-    errorEl.textContent = 'Enter your email address first';
+    if (resendNotice) {
+      resendNotice.textContent = 'Enter your email address first';
+      resendNotice.classList.remove('hidden');
+    }
     return;
   }
+  button.disabled = true;
   try {
     const res = await fetch('/api/resend-verification', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) errorEl.textContent = data.error || 'Could not send the email';
-    else finish('If that address has an unconfirmed account, a new link is on its way.');
+    if (resendNotice) {
+      resendNotice.textContent = res.ok
+        ? 'If that address still needs confirming, a new link is on its way.'
+        : data.error || 'Could not send the email';
+      resendNotice.classList.remove('hidden');
+    }
   } catch {
-    errorEl.textContent = 'Could not reach the server';
+    if (resendNotice) {
+      resendNotice.textContent = 'Could not reach the server';
+      resendNotice.classList.remove('hidden');
+    }
+  } finally {
+    button.disabled = false;
   }
 });

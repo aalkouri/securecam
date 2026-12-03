@@ -36,6 +36,15 @@
         <a class="hidden" id="signup-link" href="/signup.html">Create an account</a>
       </div>
     </form>
+
+    <section class="auth-card hidden" id="confirm-state">
+      <a class="brand" href="/"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</a>
+      <h1>Confirm your email</h1>
+      <p>Your account is waiting for confirmation. Open the link we sent to <strong id="confirm-email"></strong>, then sign in again.</p>
+      <button type="button" class="primary" id="resend-btn">Resend confirmation email</button>
+      <div class="notice hidden" id="resend-notice" role="status"></div>
+      <div class="auth-links"><a href="/login.html">Back to sign in</a></div>
+    </section>
   </div>
   <script src="/login.js"></script>
 </body>

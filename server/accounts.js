@@ -114,7 +114,10 @@ export function registerAccountRoutes(app, publicDir) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
     if (!user.verified) {
-      return res.status(403).json({ error: 'Confirm your email first. Check your inbox for the link, or use "Forgot password" to get a new one.' });
+      return res.status(403).json({
+        error: 'Confirm your email before signing in. Check your inbox for the link.',
+        code: 'unverified',
+      });
     }
     clearFailures(ip);
     signIn(req, user, () => res.json({ ok: true }));

@@ -258,8 +258,9 @@ camera can create a new one.
 | `ALLOW_SIGNUP` | `1`         | Allow the email-verified signup page               |
 
 Email verification is mandatory: without `RESEND_API_KEY` + `MAIL_FROM` (or
-`MAIL_LOG=1` for local testing), setup and signup cannot complete. The signup
-page also has **Resend confirmation** for a lost verification link.
+`MAIL_LOG=1` for local testing), setup and signup cannot complete. If someone
+signs in before confirming their address, the sign-in page offers to resend the
+confirmation email.
 
 `data/` holds your admin password hash and camera credentials. It is gitignored;
 keep it out of version control.
