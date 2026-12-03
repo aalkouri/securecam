@@ -75,7 +75,9 @@ query:
   after `#`.
 - Google sign-in is the plain OAuth code flow in `accounts.js` (no library).
   A Google address that matches an existing account links to it; if that
-  account was never confirmed, its password is dropped first.
+  account was never confirmed, its password is dropped first. A verified
+  Google address with no account creates one when signups are enabled, and
+  the new account goes through the normal Building → Room onboarding.
 - The session cookie is `SameSite=Lax` (not Strict) so it survives the return
   from Google and links opened from email.
 - **Alert archives are not per-account yet.** The daily archive bundles every

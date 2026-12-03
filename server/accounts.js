@@ -281,9 +281,17 @@ export function registerAccountRoutes(app, publicDir) {
         linkGoogle(byEmail.id, claims.sub, email);
         user = getUser(byEmail.id);
       } else {
-        // Never make an account from Google alone: a password account must
-        // first be created and verified so ownership is unambiguous.
-        return fail('nosignup');
+        // No account yet. Google already verified this address, so treat the
+        // sign-in as a sign-up: create a normal account and let the dashboard
+        // run its Building → Room onboarding. Respect the server's signup flag
+        // so a host that has disabled new accounts stays closed.
+        if (!config.allowSignup) return fail('nosignup');
+        try {
+          user = createUser({ email, googleSub: claims.sub, verified: true });
+        } catch (err) {
+          console.warn(`Google sign-up failed: ${err.message}`);
+          return fail('google');
+        }
       }
     }
     signIn(req, user, () => res.redirect('/'));
