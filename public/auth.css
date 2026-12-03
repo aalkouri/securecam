@@ -28,6 +28,7 @@
   display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 16px; font-size: 13px;
 }
 .auth-links a, .link-button { color: var(--accent); text-decoration: none; }
+.auth-links.center { justify-content: center; }
 .auth-links a:hover, .link-button:hover { text-decoration: underline; }
 .link-button { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
 .notice { margin-top: 12px; font-size: 14px; line-height: 1.4; }
