@@ -68,15 +68,16 @@
     <p class="feed-hint" id="feed-hint">Click a camera below to show its feed here.</p>
     <div class="grid" id="grid"></div>
 
-    <!-- Building layout. It opens locked: a picture of the building where only
-         the cameras (to view them) and the "+ camera" buttons respond. The Edit
-         button unlocks moving, resizing, renaming and deleting. -->
+    <!-- Building layout. It opens locked: the cameras (to view them), the
+         "+ camera" buttons and the building's corner resize handle respond.
+         The Edit button unlocks moving rooms or the building, resizing rooms,
+         renaming and deleting. -->
     <section class="floorplan panel" id="floorplan" aria-labelledby="floorplan-title">
       <div class="floorplan-head">
         <div>
           <h2 id="floorplan-title">Building layout</h2>
           <p class="hint" id="floorplan-hint-locked">Click a camera below to show its feed at the top.
-            Press Edit to change the layout.</p>
+            Drag the building's corner to resize it; press Edit to move, rename or delete.</p>
           <p class="hint hidden" id="floorplan-hint-editing">Drag the building or a room to move it and use the
             corner icons to resize. Click a title to rename. A camera's top-left circle steps it through
             twelve edge positions; its top-right circle rotates it.</p>

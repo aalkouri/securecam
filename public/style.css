@@ -175,11 +175,11 @@ body.admin-picking #alerts { display: none !important; }
 #floorplan-edit[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* Locked (the default): the layout is a picture. Only the cameras, to view
-   them, and the "+ camera" buttons respond. Everything that changes the layout
-   is hidden or inert until Edit is pressed. */
+   them, the "+ camera" buttons and the building's corner resize handle respond.
+   Everything else that changes the layout is hidden or inert until Edit is
+   pressed. */
 .floorplan:not(.editing) .edit-only,
 .floorplan-board:not(.editing) .plan-resize,
-.floorplan-board:not(.editing) .floorplan-building-resize,
 .floorplan-board:not(.editing) .plan-camera-position,
 .floorplan-board:not(.editing) .plan-camera-rotate,
 .floorplan-board:not(.editing) .plan-room-close { display: none; }

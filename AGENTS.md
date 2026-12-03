@@ -151,12 +151,15 @@ from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
 
 - The building layout (floor plan) **always opens locked**: `planEditing` in
   `public/app.js` starts false on every page load. Locked, it is a picture:
-  only clicking a camera (to view it), "+ camera" and "+ Outside Camera" work.
-  The **Edit** button above the board (`setPlanEditing`) shows the resize
-  icons, the cameras' move/rotate circles, the room ✕ and "+ Room", and enables
-  dragging and renaming. Every handler that changes the layout starts with
-  `if (!planEditing) return;` and the controls are hidden by
-  `.floorplan-board:not(.editing)` rules. A new layout control needs both.
+  clicking a camera (to view it), "+ camera", "+ Outside Camera" and the
+  building's corner resize handle work. The **Edit** button above the board
+  (`setPlanEditing`) shows the resize icons, the cameras' move/rotate circles,
+  the room ✕ and "+ Room", and enables dragging and renaming. Every other
+  handler that changes the layout starts with `if (!planEditing) return;` and
+  the controls are hidden by `.floorplan-board:not(.editing)` rules. A new
+  layout control needs both. The building corner handle is deliberately outside
+  that rule: the owner expects to be able to resize the building without first
+  pressing Edit.
 - **Nothing in the top bar may be wider than the screen.** A phone browser
   zooms the whole page out to fit its widest element and keeps that zoom after
   rotation (the bar was 1034px wide on a 440px iPhone, so everything below it
@@ -186,6 +189,11 @@ from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
   asks for a name, creates the building and switches to it (empty, centred on
   the grass by the server's default layout). It works while the layout is
   locked, like "+ camera".
+- The camera dialog's Room list always ends with **Outside** (`OUTSIDE_ROOM`
+  = `__outside__`), after the real rooms and before "+ Create new room…".
+  Choosing it sends `outside: true`, the chosen building and no room, so the
+  camera lives in that building's outdoor area. Editing an outside camera
+  preselects Outside, and there is no room field to fill in.
 
 ## Rules that must hold
 

@@ -564,6 +564,10 @@ async function loadPlacements() {
   renderFloorplan();
 }
 
+// "Outside" is always offered for an existing building: it places the camera
+// in that building's outdoor area instead of a room.
+const OUTSIDE_ROOM = '__outside__';
+
 function setRoomOptions(buildingId, selectedId = '') {
   const select = field('cam-room');
   const building = buildings.find((b) => b.id === buildingId);
@@ -571,16 +575,19 @@ function setRoomOptions(buildingId, selectedId = '') {
   select.innerHTML = [
     '<option value="">Choose a room…</option>',
     ...rooms.map((room) => `<option value="${esc(room.id)}">${esc(room.name)}</option>`),
+    ...(building ? [`<option value="${OUTSIDE_ROOM}">Outside</option>`] : []),
     ...(building ? ['<option value="__new__">+ Create new room…</option>'] : []),
   ].join('');
-  select.value = rooms.some((room) => room.id === selectedId) ? selectedId : '';
+  const inRoom = rooms.some((room) => room.id === selectedId);
+  select.value = selectedId === OUTSIDE_ROOM ? OUTSIDE_ROOM : (inRoom ? selectedId : '');
   updatePlacementFields();
 }
 
 function updatePlacementFields() {
   const fixed = Boolean(dialogPlacement?.fixed);
   const creatingBuilding = !fixed && field('cam-building').value === '__new__';
-  const creatingRoom = !fixed && (creatingBuilding || field('cam-room').value === '__new__');
+  const outside = !fixed && field('cam-room').value === OUTSIDE_ROOM;
+  const creatingRoom = !fixed && !outside && (creatingBuilding || field('cam-room').value === '__new__');
   field('cam-placement-fields').classList.toggle('hidden', fixed);
   field('cam-building').disabled = fixed;
   field('cam-building').required = !fixed;
@@ -605,10 +612,10 @@ field('cam-building').addEventListener('change', () => {
 field('cam-room').addEventListener('change', updatePlacementFields);
 
 // ---------- interactive building floor plan ----------
-// The layout always opens locked. While locked nothing can be moved, resized,
-// renamed or deleted: only viewing a camera and "+ camera" work. The Edit
-// button above the board unlocks it until it is pressed again or the page is
-// reloaded.
+// The layout always opens locked. While locked nothing can be moved, renamed or
+// deleted, and only rooms can be resized by Edit: viewing a camera, "+ camera"
+// and the building's corner resize handle work. The Edit button above the board
+// unlocks the rest until it is pressed again or the page is reloaded.
 const planSection = document.getElementById('floorplan');
 const planEditButton = document.getElementById('floorplan-edit');
 let planEditing = false;
@@ -623,8 +630,10 @@ function setPlanEditing(on) {
   document.getElementById('floorplan-hint-locked').classList.toggle('hidden', planEditing);
   document.getElementById('floorplan-hint-editing').classList.toggle('hidden', !planEditing);
   // Rooms and the building take keyboard focus (arrow keys move them) only
-  // while they can be edited.
-  for (const el of [planOutline, planOutlineResize, ...planBoard.querySelectorAll('.plan-room, .plan-resize')]) {
+  // while they can be edited. The building's resize handle always works, so it
+  // stays reachable even when the layout is locked.
+  planOutlineResize.tabIndex = 0;
+  for (const el of [planOutline, ...planBoard.querySelectorAll('.plan-room, .plan-resize')]) {
     if (planEditing) el.tabIndex = 0; else el.removeAttribute('tabindex');
   }
   for (const el of planBoard.querySelectorAll('.plan-room-name, .floorplan-building-name')) {
@@ -943,7 +952,6 @@ function startBuildingDrag(e) {
 }
 
 function startBuildingResize(e) {
-  if (!planEditing) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
   e.preventDefault();
   e.stopPropagation();
@@ -1007,7 +1015,6 @@ planOutline.addEventListener('keydown', (e) => {
 });
 planOutlineResize.addEventListener('pointerdown', startBuildingResize);
 planOutlineResize.addEventListener('keydown', (e) => {
-  if (!planEditing) return;
   const step = e.shiftKey ? 5 : 1;
   let dx = 0;
   let dy = 0;
@@ -1758,7 +1765,7 @@ async function openDialog(camera, placement = {}) {
     field('cam-room').innerHTML = '<option value="">Choose a room…</option>';
     updatePlacementFields();
   } else {
-    setRoomOptions(buildingId, preferredRoom || '');
+    setRoomOptions(buildingId, outside ? OUTSIDE_ROOM : (preferredRoom || ''));
   }
   const summary = field('cam-placement-summary');
   if (fixed) {
@@ -1795,15 +1802,16 @@ function formPayload() {
   const buildingId = field('cam-building').value;
   const roomId = field('cam-room').value;
   const creatingBuilding = buildingId === '__new__';
-  const creatingRoom = creatingBuilding || roomId === '__new__';
   const fixed = Boolean(dialogPlacement?.fixed);
+  const outside = fixed ? dialogPlacement.outside : roomId === OUTSIDE_ROOM;
+  const creatingRoom = !outside && (creatingBuilding || roomId === '__new__');
   return {
     id: editingId || undefined,
     name: field('cam-name').value,
     type: field('cam-type').value,
-    outside: fixed ? dialogPlacement.outside : false,
+    outside,
     buildingId: fixed ? dialogPlacement.buildingId : (creatingBuilding ? '' : buildingId),
-    roomId: fixed ? dialogPlacement.roomId : (creatingRoom ? '' : roomId),
+    roomId: fixed ? dialogPlacement.roomId : (outside || creatingRoom ? '' : roomId),
     newBuilding: !fixed && creatingBuilding ? field('cam-new-building').value.trim() : '',
     newRoom: !fixed && creatingRoom ? field('cam-new-room').value.trim() : '',
     host: field('cam-host').value,
