@@ -778,6 +778,7 @@ function renderFloorplan() {
   setBuildingVars(buildingLayoutOf(building));
   renderFloorplanRooms();
   renderFloorplanCameras();
+  syncHeaderBuilding();
 }
 
 function updateFloorplanCounts() {
@@ -1557,6 +1558,30 @@ buildingForm.addEventListener('submit', async (e) => {
   }
 });
 
+function switchBuilding(id) {
+  if (!id || !buildings.some((building) => building.id === id)) return;
+  localStorage.setItem('securecam.building', id);
+  planSelect.value = id;
+  const building = buildings.find((b) => b.id === id);
+  planOutlineName.textContent = building?.name || '';
+  planOutlineName.title = planOutlineName.textContent ? `Rename ${planOutlineName.textContent}` : 'Rename building';
+  setBuildingVars(buildingLayoutOf(building));
+  renderFloorplanRooms();
+  renderFloorplanCameras();
+  syncHeaderBuilding();
+}
+
+function syncHeaderBuilding() {
+  const select = document.getElementById('header-building');
+  if (!select) return;
+  const chosen = planSelect.value && buildings.some((b) => b.id === planSelect.value)
+    ? planSelect.value
+    : (buildings[0]?.id || '');
+  select.innerHTML = buildings.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')
+    || '<option value="">No buildings</option>';
+  if (chosen) select.value = chosen;
+}
+
 planSelect.addEventListener('change', () => {
   if (planSelect.value === PLAN_ADD_BUILDING) {
     // Keep showing the building that was open while the name is asked for.
@@ -1568,14 +1593,15 @@ planSelect.addEventListener('change', () => {
     buildingNameInput.focus();
     return;
   }
-  localStorage.setItem('securecam.building', planSelect.value);
-  const building = currentPlanBuilding();
-  planOutlineName.textContent = building?.name || '';
-  planOutlineName.title = planOutlineName.textContent ? `Rename ${planOutlineName.textContent}` : 'Rename building';
-  setBuildingVars(buildingLayoutOf(building));
-  renderFloorplanRooms();
-  renderFloorplanCameras();
+  switchBuilding(planSelect.value);
 });
+
+const headerBuildingSelect = document.getElementById('header-building');
+if (headerBuildingSelect) {
+  headerBuildingSelect.addEventListener('change', () => {
+    if (headerBuildingSelect.value) switchBuilding(headerBuildingSelect.value);
+  });
+}
 document.getElementById('floorplan-add-room').addEventListener('click', openRoomDialog);
 planOutsideAdd.addEventListener('click', () => {
   const building = currentPlanBuilding();
@@ -1892,10 +1918,7 @@ field('cam-delete').addEventListener('click', async () => {
 field('cam-cancel').addEventListener('click', () => dialog.close());
 field('add-btn').addEventListener('click', () => openDialog());
 field('empty-add-btn').addEventListener('click', () => openDialog());
-field('logout-btn').addEventListener('click', async () => {
-  await api('/api/logout', { method: 'POST' });
-  location.replace('/login.html');
-});
+// The header user menu replaces the old Sign out button.
 
 // ---------- detection alerts ----------
 const alertsBox = document.getElementById('alerts');
@@ -2232,6 +2255,21 @@ document.getElementById('admin-picker-open').addEventListener('click', () => {
 
 const dashboardActive = () => !document.body.classList.contains('admin-picking');
 
+function setupUserMenu(name) {
+  const select = document.getElementById('user-menu');
+  if (!select) return;
+  select.innerHTML = `<option value="" selected>${esc(name || '')}</option><option value="signout">Sign out</option>`;
+  select.value = '';
+  select.addEventListener('change', async () => {
+    if (select.value === 'signout') {
+      try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
+      location.replace('/login.html');
+    } else {
+      select.value = '';
+    }
+  });
+}
+
 async function boot() {
   let me;
   try {
@@ -2239,6 +2277,7 @@ async function boot() {
   } catch {
     return;
   }
+  setupUserMenu(me.user);
   if (!applyAccountState(me)) return;
   selectedCameraId = localStorage.getItem(feedKey()) || '';
   try {

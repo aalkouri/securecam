@@ -86,13 +86,15 @@ header .actions { flex-wrap: wrap; min-width: 0; }
     display: grid; align-items: center; gap: 8px; padding: 8px 12px;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     grid-template-areas:
-      "brand brand brand logout"
+      "brand brand user user"
+      "building building building building"
       "switch switch switch switch"
       "archive alerts detect add";
   }
   header .actions { display: contents; }
   header .brand { grid-area: brand; }
-  #logout-btn { grid-area: logout; justify-self: end; }
+  #user-menu { grid-area: user; justify-self: end; min-width: 0; max-width: 100%; }
+  #header-building { grid-area: building; width: 100%; min-width: 0; max-width: none; }
   #account-switcher { grid-area: switch; }
   #archive-btn { grid-area: archive; }
   #alerts-wrap { grid-area: alerts; }
@@ -120,6 +122,7 @@ header .actions { flex-wrap: wrap; min-width: 0; }
 }
 .account-switcher label { margin: 0; white-space: nowrap; color: var(--accent); font-weight: 600; }
 .account-switcher select { width: auto; min-width: 180px; max-width: 260px; padding: 6px 8px; }
+.header-select { width: auto; min-width: 120px; max-width: 220px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); color: var(--text); }
 .layout-toggle { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .layout-toggle button { border: 0; border-radius: 0; background: transparent; padding: 6px 10px; }
 .layout-toggle button.active { background: var(--panel-2); color: var(--accent); }

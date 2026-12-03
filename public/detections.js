@@ -40,6 +40,10 @@ const DETAIL_FIELDS = [
   ['notes', 'Notes', '', 'maxlength="240"'],
 ];
 const params = new URLSearchParams(location.search);
+let buildings = [];
+let cameras = [];
+let selectedBuildingId = '';
+let selectedCameraId = '';
 let allObjects = [];
 let archivedObjects = [];
 let filterObjects = [];
@@ -186,7 +190,8 @@ async function loadEvents() {
 
 async function loadSightings() {
   const objectId = $('sighting-filter').value;
-  const rows = await api(`/api/sightings?limit=60${objectId ? `&objectId=${encodeURIComponent(objectId)}` : ''}`);
+  const cameraQuery = selectedCameraId ? `&cameraId=${encodeURIComponent(selectedCameraId)}` : '';
+  const rows = await api(`/api/sightings?limit=60${objectId ? `&objectId=${encodeURIComponent(objectId)}` : ''}${cameraQuery}`);
   $('sightings').innerHTML = rows.length
     ? rows.map((s) => `
         <article class="sighting-card">
@@ -197,6 +202,54 @@ async function loadSightings() {
           <div class="hint">${esc(s.cameraName)} · ${when(s.seenAt)} · ${pct(s.confidence)}</div>
         </article>`).join('')
     : '<p class="hint">No sightings yet.</p>';
+}
+
+function defaultCameraForBuilding(buildingId) {
+  return (cameras.filter((c) => c.buildingId === buildingId)[0] || {}).id || '';
+}
+
+function populateHeaderBuilding() {
+  const select = $('header-building');
+  if (!select) return;
+  select.innerHTML = buildings.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')
+    || '<option value="">No buildings</option>';
+  if (selectedBuildingId) select.value = selectedBuildingId;
+}
+
+async function setupHeader() {
+  const me = await api('/api/me');
+  const userMenu = $('user-menu');
+  if (userMenu) {
+    userMenu.innerHTML = `<option value="" selected>${esc(me.user)}</option><option value="signout">Sign out</option>`;
+    userMenu.value = '';
+    userMenu.addEventListener('change', async () => {
+      if (userMenu.value === 'signout') {
+        try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
+        location.replace('/login.html');
+      } else {
+        userMenu.value = '';
+      }
+    });
+  }
+  const placements = await api('/api/placements');
+  buildings = placements.buildings || [];
+  cameras = await api('/api/cameras');
+  const remembered = localStorage.getItem('securecam.building');
+  selectedBuildingId = buildings.some((b) => b.id === remembered) ? remembered : (buildings[0]?.id || '');
+  selectedCameraId = defaultCameraForBuilding(selectedBuildingId);
+  populateHeaderBuilding();
+  const headerBuilding = $('header-building');
+  if (headerBuilding) {
+    headerBuilding.addEventListener('change', () => {
+      const id = headerBuilding.value;
+      if (!id) return;
+      selectedBuildingId = id;
+      localStorage.setItem('securecam.building', id);
+      selectedCameraId = defaultCameraForBuilding(id);
+      populateHeaderBuilding();
+      loadSightings();
+    });
+  }
 }
 
 // Load once. Nothing on this page polls; reload to pick up new detections.
@@ -360,10 +413,10 @@ $('object-tabs').addEventListener('click', (e) => {
 });
 $('object-search').addEventListener('input', renderObjects);
 $('sighting-filter').addEventListener('change', loadSightings);
-$('logout-btn').addEventListener('click', async () => {
-  await api('/api/logout', { method: 'POST' });
-  location.replace('/login.html');
-});
+// Sign out is handled by the header user menu.
 
 if (currentGroup) activateGroup(currentGroup);
-refresh();
+(async () => {
+  try { await setupHeader(); } catch { /* ignore */ }
+  refresh();
+})();
