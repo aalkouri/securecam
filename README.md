@@ -159,9 +159,7 @@ header to rename one, inspect all its data and browse its sightings. Alerts live
 on the camera dashboard under the **Alerts** button, with messages like
 *"Blue truck showed up in camera Driveway"*. Clicking an alert plays the saved
 ten-second clip from that camera, starting at the alert with five seconds before
-and five seconds after it available on the timeline. The dropdown has an **Archived objects**
-link permanently at the bottom. Clicking a detected object or a recent sighting
-opens a pop-up with every stored field, its sightings and its change history.
+and five seconds after it available on the timeline. Clicking a detected object opens a pop-up with every stored field, its sightings and its change history.
 On-screen toasts are throttled to at most one per alert-cooldown period, even
 when several alerts arrive together; the dropdown and badge still update
 immediately.

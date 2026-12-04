@@ -8,7 +8,7 @@
 </head>
 <body>
   <header>
-    <div class="brand"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</div>
+    <a class="brand" href="/"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</a>
     <div class="actions">
       <a class="nav-link" href="/">Cameras</a>
       <select id="header-building" class="header-select" aria-label="Building"></select>
@@ -75,27 +75,11 @@
     </section>
   </main>
 
-  <datalist id="color-options">
-    <option value="Black"><option value="White"><option value="Silver"><option value="Gray">
-    <option value="Red"><option value="Blue"><option value="Green"><option value="Yellow">
-    <option value="Orange"><option value="Purple"><option value="Brown"><option value="Other">
-  </datalist>
-  <datalist id="vehicle-type-options">
-    <option value="Sedan"><option value="SUV"><option value="Truck"><option value="Pickup">
-    <option value="Van"><option value="Coupe"><option value="Hatchback"><option value="Wagon">
-    <option value="Motorcycle"><option value="Bicycle"><option value="Bus"><option value="Other">
-  </datalist>
-  <datalist id="action-options">
-    <option value="Parked"><option value="Drove by"><option value="Arrived"><option value="Left">
-    <option value="Stopped"><option value="Reversed"><option value="Turned"><option value="Backed in">
-    <option value="Crashed"><option value="Speeding"><option value="Followed another vehicle"><option value="Unknown">
-  </datalist>
-
   <dialog id="archive-dialog" class="confirm-dialog">
     <form method="dialog">
       <h3>Stop tracking this object?</h3>
       <p class="hint" id="archive-dialog-text"></p>
-      <p class="hint">Its sightings, alerts and details are kept. You can find it under Recent sightings and restore it from the Archived tab at any time.</p>
+      <p class="hint">Its sightings, alerts and details are kept. You can restore it from the Archived tab at any time.</p>
       <div class="dialog-actions">
         <button value="cancel">Cancel</button>
         <button value="archive" class="danger">Archive object</button>

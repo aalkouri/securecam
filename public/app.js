@@ -1926,7 +1926,6 @@ const alertsWrap = document.getElementById('alerts-wrap');
 const alertsBtn = document.getElementById('alerts-btn');
 const alertsDropdown = document.getElementById('alerts-dropdown');
 const alertsList = document.getElementById('alerts-list');
-const archivedObjectsBtn = document.getElementById('archived-objects-btn');
 const alertCount = document.getElementById('alert-count');
 const ackAllAlerts = document.getElementById('ack-all-alerts');
 const clipModal = document.getElementById('clip-modal');
@@ -2071,11 +2070,6 @@ alertsList.addEventListener('click', async (e) => {
   } catch { /* still let the user view the media */ }
   pollAlerts();
   openClip(alert);
-});
-archivedObjectsBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  setAlertsOpen(false);
-  location.href = '/detections.html?view=archived';
 });
 clipClose.addEventListener('click', closeClip);
 clipModal.addEventListener('click', (e) => { if (e.target === clipModal) closeClip(); });
