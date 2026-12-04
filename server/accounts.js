@@ -222,6 +222,12 @@ export function registerAccountRoutes(app, publicDir) {
   // ---- Google sign-in (OAuth 2.0 authorization code flow) ----
   const redirectUri = (req) => `${baseUrl(req)}/auth/google/callback`;
   const appleRedirectUri = (req) => config.appleRedirectUri || `${baseUrl(req)}/auth/apple/callback`;
+  const readAppleStateCookie = (req) => {
+    const header = req.headers.cookie || '';
+    const part = header.split(';').map((s) => s.trim()).find((s) => s.startsWith('sc_apple_state='));
+    if (!part) return null;
+    try { return decodeURIComponent(part.slice('sc_apple_state='.length)); } catch { return null; }
+  };
 
   app.get('/auth/google', (req, res) => {
     if (!googleEnabled || !isSetupComplete()) return res.redirect('/login.html');
@@ -307,6 +313,14 @@ export function registerAccountRoutes(app, publicDir) {
     if (!appleEnabled || !isSetupComplete()) return res.redirect('/login.html');
     const state = crypto.randomBytes(24).toString('base64url');
     req.session.apple = { state };
+    const secure = req.secure || req.protocol === 'https' || String(config.publicUrl || '').startsWith('https://');
+    res.cookie('sc_apple_state', state, {
+      httpOnly: true,
+      secure,
+      sameSite: secure ? 'none' : 'lax',
+      path: '/',
+      maxAge: 10 * 60 * 1000,
+    });
     const url = new URL('https://appleid.apple.com/auth/authorize');
     url.search = new URLSearchParams({
       client_id: config.appleServicesId,
@@ -322,10 +336,16 @@ export function registerAccountRoutes(app, publicDir) {
   app.post('/auth/apple/callback', async (req, res) => {
     const pending = req.session.apple;
     delete req.session.apple;
-    const fail = () => res.redirect('/login.html?notice=apple');
-    if (!appleEnabled || !pending || typeof req.body?.code !== 'string' || req.body.state !== pending.state) {
+    const cookieState = readAppleStateCookie(req);
+    const expectedState = cookieState || (pending ? pending.state : null);
+    const fail = () => {
+      res.clearCookie('sc_apple_state', { path: '/' });
+      return res.redirect('/login.html?notice=apple');
+    };
+    if (!appleEnabled || !expectedState || typeof req.body?.code !== 'string' || req.body.state !== expectedState) {
       return fail();
     }
+    res.clearCookie('sc_apple_state', { path: '/' });
     const code = req.body.code;
     const redirectUri = appleRedirectUri(req);
 
