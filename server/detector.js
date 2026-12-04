@@ -84,6 +84,8 @@ async function optionalSession(key) {
     return await ort.InferenceSession.create(file, {
       executionProviders: ['cpu'],
       graphOptimizationLevel: 'all',
+      intraOpNumThreads: 2,
+      interOpNumThreads: 1,
     });
   } catch (err) {
     console.warn(`${key} model unavailable (${err.message}); related detections will be skipped`);
@@ -99,6 +101,8 @@ export async function loadModels() {
       const detect = await ort.InferenceSession.create(detectPath, {
         executionProviders: ['cpu'],
         graphOptimizationLevel: 'all',
+        intraOpNumThreads: 2,
+        interOpNumThreads: 1,
       });
       const reid = await optionalSession('reid');
       const face = await optionalSession('face');
