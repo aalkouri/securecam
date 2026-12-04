@@ -22,6 +22,7 @@ function showConfirmState(email) {
 const NOTICES = {
   badlink: 'That link has expired or was already used. Sign in, or use "Forgot password" for a new one.',
   google: 'Google sign-in did not complete. Please try again.',
+  apple: 'Apple sign-in did not complete. Please try again.',
   nosignup: 'New accounts are turned off on this server.',
 };
 
@@ -33,7 +34,7 @@ function notice(text) {
 
 // Replace the form's fields with a message once there is nothing left to enter.
 function finish(text) {
-  for (const el of form.querySelectorAll('label, input, button, .hint, .google-btn, .auth-divider, p')) el.remove();
+  for (const el of form.querySelectorAll('label, input, button, .hint, .google-btn, .apple-btn, .auth-divider, p')) el.remove();
   notice(text);
 }
 
@@ -44,6 +45,11 @@ function finish(text) {
   if (mode === 'signup' && !info.signup) return location.replace('/login.html?notice=nosignup');
   if (info.google && (mode === 'login' || mode === 'signup')) {
     show('google-btn');
+  }
+  if (info.apple && (mode === 'login' || mode === 'signup')) {
+    show('apple-btn');
+  }
+  if ((info.google || info.apple) && (mode === 'login' || mode === 'signup')) {
     show('google-divider');
   }
   if (info.mail) {

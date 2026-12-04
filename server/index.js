@@ -42,6 +42,7 @@ const app = express();
 app.disable('x-powered-by');
 if (BEHIND_PROXY) app.set('trust proxy', 'loopback');
 app.use(express.json({ limit: '32kb' }));
+app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 
 app.use((req, res, next) => {
   res.set({

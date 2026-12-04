@@ -7,10 +7,10 @@ import {
   isLockedOut, recordFailure, clearFailures,
 } from './auth.js';
 import {
-  normalizeEmail, findByEmail, findByGoogleSub, createUser, setPassword,
-  markVerified, linkGoogle, createToken, consumeToken, getUser,
+  normalizeEmail, findByEmail, findByGoogleSub, findByAppleSub, createUser, setPassword,
+  markVerified, linkGoogle, linkApple, createToken, consumeToken, getUser,
 } from './users.js';
-import { config, googleEnabled, mailEnabled, baseUrl } from './config.js';
+import { config, googleEnabled, appleEnabled, mailEnabled, baseUrl } from './config.js';
 import { sendLinkEmail } from './mail.js';
 import { createBuilding } from './database.js';
 
@@ -75,6 +75,7 @@ export function registerAccountRoutes(app, publicDir) {
     setupComplete: isSetupComplete(),
     signup: config.allowSignup,
     google: googleEnabled,
+    apple: appleEnabled,
     mail: mailEnabled,
     minPassword: MIN_PASSWORD,
     contact: config.contactEmail || null,
@@ -220,6 +221,7 @@ export function registerAccountRoutes(app, publicDir) {
 
   // ---- Google sign-in (OAuth 2.0 authorization code flow) ----
   const redirectUri = (req) => `${baseUrl(req)}/auth/google/callback`;
+  const appleRedirectUri = (req) => config.appleRedirectUri || `${baseUrl(req)}/auth/apple/callback`;
 
   app.get('/auth/google', (req, res) => {
     if (!googleEnabled || !isSetupComplete()) return res.redirect('/login.html');
@@ -299,4 +301,166 @@ export function registerAccountRoutes(app, publicDir) {
     }
     signIn(req, user, () => res.redirect('/'));
   });
+
+  // ---- Apple sign-in (Sign in with Apple, OAuth 2.0 authorization code flow) ----
+  app.get('/auth/apple', (req, res) => {
+    if (!appleEnabled || !isSetupComplete()) return res.redirect('/login.html');
+    const state = crypto.randomBytes(24).toString('base64url');
+    req.session.apple = { state };
+    const url = new URL('https://appleid.apple.com/auth/authorize');
+    url.search = new URLSearchParams({
+      client_id: config.appleServicesId,
+      redirect_uri: appleRedirectUri(req),
+      response_type: 'code',
+      scope: 'name email',
+      response_mode: 'form_post',
+      state,
+    }).toString();
+    req.session.save(() => res.redirect(url.toString()));
+  });
+
+  app.post('/auth/apple/callback', async (req, res) => {
+    const pending = req.session.apple;
+    delete req.session.apple;
+    const fail = () => res.redirect('/login.html?notice=apple');
+    if (!appleEnabled || !pending || typeof req.body?.code !== 'string' || req.body.state !== pending.state) {
+      return fail();
+    }
+    const code = req.body.code;
+    const redirectUri = appleRedirectUri(req);
+
+    // Apple only sends the name on the first sign-in; capture it now.
+    let appleUser = null;
+    if (typeof req.body.user === 'string') {
+      try { appleUser = JSON.parse(req.body.user); } catch { appleUser = null; }
+    }
+    let displayName = null;
+    if (appleUser?.name) {
+      const parts = [appleUser.name.firstName, appleUser.name.lastName].filter(Boolean);
+      displayName = parts.join(' ').trim() || null;
+    }
+
+    // Make the client secret: a JWT signed with the .p8 key (ES256).
+    let clientSecret;
+    try {
+      clientSecret = makeAppleClientSecret();
+    } catch (err) {
+      console.warn(`Apple sign-in failed (secret): ${err.message}`);
+      return fail();
+    }
+
+    let tokenBody;
+    try {
+      const tokenRes = await fetch('https://appleid.apple.com/auth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: config.appleServicesId,
+          client_secret: clientSecret,
+          code,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      tokenBody = await tokenRes.json();
+      if (!tokenRes.ok || typeof tokenBody.id_token !== 'string') throw new Error(tokenBody.error || 'no id_token');
+    } catch (err) {
+      console.warn(`Apple sign-in failed (token): ${err.message}`);
+      return fail();
+    }
+
+    let claims;
+    try {
+      claims = await verifyAppleIdToken(tokenBody.id_token);
+    } catch (err) {
+      console.warn(`Apple sign-in failed (verify): ${err.message}`);
+      return fail();
+    }
+
+    const sub = claims.sub;
+    const email = normalizeEmail(claims.email);
+    const emailVerified = claims.email_verified === true || claims.email_verified === 'true';
+    if (typeof sub !== 'string' || !email || !emailVerified) {
+      return fail();
+    }
+
+    let user = findByAppleSub(sub);
+    if (!user) {
+      const byEmail = findByEmail(email);
+      if (byEmail) {
+        linkApple(byEmail.id, sub, email, displayName);
+        user = getUser(byEmail.id);
+      } else {
+        if (!config.allowSignup) return fail('nosignup');
+        try {
+          user = createUser({ email, appleSub: sub, verified: true, name: displayName });
+        } catch (err) {
+          console.warn(`Apple sign-up failed: ${err.message}`);
+          return fail();
+        }
+      }
+    } else if (displayName) {
+      // Save the name if Apple sent it and we did not have one yet.
+      try { linkApple(user.id, sub, email, displayName); user = getUser(user.id); } catch { /* ignore */ }
+    }
+
+    signIn(req, user, () => res.redirect('/'));
+  });
+
+  // Helpers for Apple.
+  function makeAppleClientSecret() {
+    const header = { alg: 'ES256', kid: config.appleKeyId };
+    const now = Math.floor(Date.now() / 1000);
+    const payload = {
+      iss: config.appleTeamId,
+      iat: now,
+      exp: now + 3600,
+      aud: 'https://appleid.apple.com',
+      sub: config.appleServicesId,
+    };
+    const encode = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const unsigned = `${encode(header)}.${encode(payload)}`;
+    const signature = crypto.sign('sha256', Buffer.from(unsigned), {
+      key: config.applePrivateKey,
+      dsaEncoding: 'ieee-p1363',
+    });
+    return `${unsigned}.${signature.toString('base64url')}`;
+  }
+
+  const appleKeysCache = { keys: null, at: 0 };
+  async function getAppleKeys() {
+    if (appleKeysCache.keys && Date.now() - appleKeysCache.at < 60 * 60 * 1000) {
+      return appleKeysCache.keys;
+    }
+    const res = await fetch('https://appleid.apple.com/auth/keys', { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) throw new Error('keys fetch failed');
+    const body = await res.json();
+    appleKeysCache.keys = body.keys;
+    appleKeysCache.at = Date.now();
+    return body.keys;
+  }
+
+  async function verifyAppleIdToken(idToken) {
+    const parts = String(idToken).split('.');
+    if (parts.length !== 3) throw new Error('bad token');
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (header.alg !== 'RS256') throw new Error('bad alg');
+    const keys = await getAppleKeys();
+    const jwk = keys.find((k) => k.kid === header.kid);
+    if (!jwk) throw new Error('unknown kid');
+    const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+    const data = Buffer.from(`${parts[0]}.${parts[1]}`);
+    const sig = Buffer.from(parts[2], 'base64url');
+    const ok = crypto.verify('RSA-SHA256', data, publicKey, sig);
+    if (!ok) throw new Error('bad signature');
+    const now = Math.floor(Date.now() / 1000);
+    if (payload.iss !== 'https://appleid.apple.com') throw new Error('bad iss');
+    if (payload.aud !== config.appleServicesId) throw new Error('bad aud');
+    if (typeof payload.exp !== 'number' || payload.exp <= now) throw new Error('expired');
+    if (typeof payload.sub !== 'string') throw new Error('bad sub');
+    return payload;
+  }
 }
+

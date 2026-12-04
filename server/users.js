@@ -32,6 +32,11 @@ db.exec(`
   );
 `);
 
+// Add Apple sign-in support to older databases.
+try { db.exec('ALTER TABLE users ADD COLUMN apple_sub TEXT'); } catch { /* already there */ }
+try { db.exec('ALTER TABLE users ADD COLUMN name TEXT'); } catch { /* already there */ }
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_apple_sub_idx ON users(apple_sub) WHERE apple_sub IS NOT NULL');
+
 // Installs from before accounts kept one admin in settings.json. Carry it over.
 {
   const settings = getSettings();
@@ -66,9 +71,10 @@ function userRow(row) {
     username: row.username,
     passwordHash: row.password_hash,
     googleSub: row.google_sub,
+    appleSub: row.apple_sub,
     role: row.role,
     verified: Boolean(row.verified),
-    name: row.email || row.username,
+    name: row.name || row.email || row.username,
   };
 }
 
@@ -112,6 +118,10 @@ export function findByGoogleSub(sub) {
   return userRow(db.prepare('SELECT * FROM users WHERE google_sub = ?').get(sub));
 }
 
+export function findByAppleSub(sub) {
+  return userRow(db.prepare('SELECT * FROM users WHERE apple_sub = ?').get(sub));
+}
+
 // Sign-in accepts an email address, or the username of an older admin account.
 export function findByLogin(login) {
   const user = findByEmail(normalizeEmail(login));
@@ -122,12 +132,12 @@ export function findByLogin(login) {
 // The very first account becomes the admin. Usernames are emails, so callers
 // must supply a valid email; the only exception is the legacy admin migration
 // above, which supplies a username directly and is normalized immediately.
-export function createUser({ email = null, username = null, passwordHash = null, googleSub = null, verified = false }) {
+export function createUser({ email = null, username = null, passwordHash = null, googleSub = null, appleSub = null, verified = false, name = null }) {
   const role = userCount() === 0 ? 'admin' : 'user';
   const identity = normalizeEmail(email) || normalizeEmail(username) || null;
-  const result = db.prepare(`INSERT INTO users(email, username, password_hash, google_sub, role, verified, created_at)
-                             VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(identity, identity, passwordHash, googleSub, role, verified ? 1 : 0, new Date().toISOString());
+  const result = db.prepare(`INSERT INTO users(email, username, password_hash, google_sub, apple_sub, role, verified, created_at, name)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(identity, identity, passwordHash, googleSub, appleSub, role, verified ? 1 : 0, new Date().toISOString(), name);
   return getUser(Number(result.lastInsertRowid));
 }
 
@@ -148,6 +158,14 @@ export function linkGoogle(id, sub, email) {
               password_hash = CASE WHEN verified = 1 THEN password_hash ELSE NULL END,
               verified = 1 WHERE id = ?`)
     .run(sub, email, email, id);
+}
+
+export function linkApple(id, sub, email, name = null) {
+  db.prepare(`UPDATE users SET apple_sub = ?, email = ?, username = ?,
+              name = COALESCE(?, name),
+              password_hash = CASE WHEN verified = 1 THEN password_hash ELSE NULL END,
+              verified = 1 WHERE id = ?`)
+    .run(sub, email, email, name, id);
 }
 
 export function setEmail(id, email) {

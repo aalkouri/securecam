@@ -12,6 +12,7 @@
 //     "maxCamerasPerUser": 4
 //   }
 import { readJson } from './store.js';
+import fs from 'node:fs';
 
 const file = readJson('config.json', {});
 const env = process.env;
@@ -21,6 +22,19 @@ function flag(envValue, fileValue, fallback) {
   return typeof fileValue === 'boolean' ? fileValue : fallback;
 }
 
+
+function resolvePrivateKey(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (value.includes('BEGIN') && value.includes('PRIVATE KEY')) {
+    return value.replace(/\\n/g, '\n');
+  }
+  try {
+    if (fs.existsSync(value)) return fs.readFileSync(value, 'utf8');
+  } catch { }
+  return value;
+}
+
 export const config = {
   // Where visitors reach the app. Used for links in emails and for the Google
   // sign-in return address. Without it the address of the request is used,
@@ -28,6 +42,11 @@ export const config = {
   publicUrl: String(env.PUBLIC_URL || file.publicUrl || '').replace(/\/+$/, ''),
   googleClientId: env.GOOGLE_CLIENT_ID || file.google?.clientId || '',
   googleClientSecret: env.GOOGLE_CLIENT_SECRET || file.google?.clientSecret || '',
+  appleTeamId: env.APPLE_TEAM_ID || file.apple?.teamId || '',
+  appleServicesId: env.APPLE_SERVICES_ID || file.apple?.servicesId || '',
+  appleKeyId: env.APPLE_KEY_ID || file.apple?.keyId || '',
+  applePrivateKey: resolvePrivateKey(env.APPLE_PRIVATE_KEY || file.apple?.privateKey || env.APPLE_PRIVATE_KEY_PATH || file.apple?.privateKeyPath || ''),
+  appleRedirectUri: String(env.APPLE_REDIRECT_URI || file.apple?.redirectUri || '').replace(/\/+$/, ''),
   resendApiKey: env.RESEND_API_KEY || file.resend?.apiKey || '',
   mailFrom: env.MAIL_FROM || file.resend?.from || '',
   // Shown on the privacy page as the address for questions and requests.
@@ -42,6 +61,7 @@ export const config = {
 };
 
 export const googleEnabled = Boolean(config.googleClientId && config.googleClientSecret);
+export const appleEnabled = Boolean(config.appleTeamId && config.appleServicesId && config.appleKeyId && config.applePrivateKey);
 // MAIL_LOG=1 prints emails to the server log instead of sending them (testing only).
 export const mailLog = env.MAIL_LOG === '1';
 export const mailEnabled = mailLog || Boolean(config.resendApiKey && config.mailFrom);
