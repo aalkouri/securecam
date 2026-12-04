@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getSettings, getCameras, saveCameras } from './store.js';
 import { isSetupComplete, requireAuth, requireAdmin } from './auth.js';
+import { createSessionStore } from './sessionStore.js';
 import { registerAccountRoutes } from './accounts.js';
 import {
   adminId, listUsers, getUser, closeUsers,
@@ -59,6 +60,7 @@ app.use(session({
   secret: getSettings().sessionSecret,
   resave: false,
   saveUninitialized: false,
+  store: createSessionStore(),
   // "lax" rather than "strict": the session has to survive coming back from
   // Google's sign-in page and arriving from a link in an email.
   cookie: { httpOnly: true, sameSite: 'lax', secure: BEHIND_PROXY, maxAge: 12 * 60 * 60 * 1000 },
