@@ -21,7 +21,7 @@ const CLIP_SECONDS = 10;
 // records five seconds after it.
 const HLS_START_INDEX = -4;
 const HLS_SKIP_SECONDS = 3;
-const CLIP_TIMEOUT_MS = 120_000;
+const CLIP_TIMEOUT_MS = 300_000;
 
 function inputArgs(url) {
   const clipFile = mediaClipPath(url);
@@ -127,10 +127,24 @@ async function sourceFor(camera) {
   return { playlist: path.join(dir, 'index.m3u8'), startIndex: HLS_START_INDEX, waitDir: dir };
 }
 
+function safeRemove(file) {
+  try { fs.rmSync(file, { force: true }); } catch { /* locked or already gone */ }
+}
+
+// Remove leftover partial clips from a crashed/interrupted recording.
+export function cleanOrphanClips() {
+  try {
+    fs.mkdirSync(ALERT_CLIP_DIR, { recursive: true });
+    for (const name of fs.readdirSync(ALERT_CLIP_DIR)) {
+      if (name.endsWith('.tmp.mp4')) safeRemove(path.join(ALERT_CLIP_DIR, name));
+    }
+  } catch { /* directory missing or unreadable */ }
+}
+
 export async function recordAlertClip(camera, output) {
   fs.mkdirSync(ALERT_CLIP_DIR, { recursive: true });
   const temp = `${output}.tmp.mp4`;
-  fs.rmSync(temp, { force: true });
+  safeRemove(temp);
   try {
     const source = await sourceFor(camera);
     if (!source) {
@@ -140,13 +154,13 @@ export async function recordAlertClip(camera, output) {
         await recordHls(source.playlist, temp, source.startIndex);
       } catch (hlsErr) {
         console.warn(`HD clip remux failed, retrying direct capture: ${hlsErr.message}`);
-        fs.rmSync(temp, { force: true });
+        safeRemove(temp);
         await recordDirect(camera, temp);
       }
     }
     fs.renameSync(temp, output);
   } catch (err) {
-    fs.rmSync(temp, { force: true });
+    safeRemove(temp);
     throw err;
   }
 }

@@ -16,7 +16,7 @@ import { assertCameraAllowed } from './guard.js';
 import { streams, STREAM_DIR, probe } from './streams.js';
 import { validateCamera, publicCamera, gridUrl, hdUrl, migrateTestCameraUrls } from './cameras.js';
 import { detection } from './detection.js';
-import { ALERT_CLIP_DIR, removeAlertClip } from './clips.js';
+import { ALERT_CLIP_DIR, removeAlertClip, cleanOrphanClips } from './clips.js';
 import { startArchiveJob, listArchives, extractArchive, archiveClipPath } from './archives.js';
 import {
   SNAPSHOT_DIR, setSetting, listObjects, getObject, renameObject, deleteObject,
@@ -564,6 +564,7 @@ if (placementMigration.fabricated && placementMigration.added) {
   console.log(`Placement: created ${placementMigration.building.name} / Default Room for ${placementMigration.added} existing camera(s)`);
 }
 cleanupAlerts();
+cleanOrphanClips();
 setInterval(cleanupAlerts, 60 * 60 * 1000).unref();
 startArchiveJob();
 for (const cam of cameras) if (cam.enabled) streams.startCamera(cam);
