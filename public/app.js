@@ -1985,7 +1985,26 @@ function renderRecentSightings(rows) {
 function setAlertsOpen(open) {
   alertsDropdown.classList.toggle('hidden', !open);
   alertsBtn.setAttribute('aria-expanded', String(open));
-  if (open) renderAlertList();
+  if (open) {
+    renderAlertList();
+    // Keep the dropdown inside the viewport: align its right edge with the
+    // button's right edge, but shift it left/right if that would overflow.
+    if (window.innerWidth <= 700) return;
+    requestAnimationFrame(() => {
+      const btnRect = alertsBtn.getBoundingClientRect();
+      const parentRect = alertsWrap.getBoundingClientRect();
+      const width = alertsDropdown.offsetWidth;
+      let left = btnRect.right - parentRect.left - width;
+      if (left < 8) left = 8;
+      const maxLeft = window.innerWidth - parentRect.left - width - 8;
+      if (left > maxLeft) left = Math.max(8, maxLeft);
+      alertsDropdown.style.left = `${left}px`;
+      alertsDropdown.style.right = 'auto';
+    });
+  } else {
+    alertsDropdown.style.left = '';
+    alertsDropdown.style.right = '';
+  }
 }
 
 function showToast(alert) {
