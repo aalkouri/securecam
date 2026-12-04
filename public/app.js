@@ -1926,7 +1926,6 @@ const alertsWrap = document.getElementById('alerts-wrap');
 const alertsBtn = document.getElementById('alerts-btn');
 const alertsDropdown = document.getElementById('alerts-dropdown');
 const alertsList = document.getElementById('alerts-list');
-const recentSightings = document.getElementById('recent-sightings');
 const archivedObjectsBtn = document.getElementById('archived-objects-btn');
 const alertCount = document.getElementById('alert-count');
 const ackAllAlerts = document.getElementById('ack-all-alerts');
@@ -1966,21 +1965,6 @@ function renderAlertList() {
     : '<p class="hint">No alerts yet.</p>';
 }
 
-// Archived objects stay in the sightings feed, so they are still reachable
-// here even after they leave the Detections page.
-function renderRecentSightings(rows) {
-  recentSightings.innerHTML = rows.length
-    ? rows.map((s) => `
-        <button type="button" class="alert-item sighting-item" data-sighting="${esc(s.objectId)}" data-archived="${s.archived ? '1' : '0'}">
-          ${s.snapshot ? `<img src="${snapshotUrl(s.snapshot)}" alt="" class="alert-thumb">` : ''}
-          <span class="alert-text">
-            <strong>${esc(s.objectName)}${s.archived ? ' · archived' : ''}</strong>
-            <span class="hint">${esc(s.cameraName)} · ${when(s.seenAt)}</span>
-          </span>
-          <span class="alert-play">details</span>
-        </button>`).join('')
-    : '<p class="hint">No recent sightings.</p>';
-}
 
 function setAlertsOpen(open) {
   alertsDropdown.classList.toggle('hidden', !open);
@@ -2088,13 +2072,6 @@ alertsList.addEventListener('click', async (e) => {
   pollAlerts();
   openClip(alert);
 });
-recentSightings.addEventListener('click', (e) => {
-  const button = e.target.closest('[data-sighting]');
-  if (!button) return;
-  e.stopPropagation();
-  setAlertsOpen(false);
-  openObjectDetails(button.dataset.sighting);
-});
 archivedObjectsBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   setAlertsOpen(false);
@@ -2193,14 +2170,12 @@ archiveClips.addEventListener('click', (e) => {
 
 async function pollAlerts() {
   try {
-    const [alerts, status, sightings] = await Promise.all([
+    const [alerts, status] = await Promise.all([
       api('/api/alerts?limit=40'),
       api('/api/detection/status'),
-      api('/api/sightings?limit=8'),
     ]);
     latestAlerts = alerts;
     renderAlertList();
-    renderRecentSightings(sightings);
     toastCooldownMs = Number(status.alertCooldownMs) || 300_000;
     const unread = status.unreadAlerts || 0;
     alertCount.textContent = unread;
