@@ -143,6 +143,19 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS camera_placements_room ON camera_placements(building_id, room_id);
   CREATE INDEX IF NOT EXISTS archive_clips_name ON alert_archive_clips(clip_name);
   CREATE INDEX IF NOT EXISTS archive_clips_alert ON alert_archive_clips(alert_id);
+
+  CREATE TABLE IF NOT EXISTS zones (
+    id         TEXT PRIMARY KEY,
+    camera_id  TEXT NOT NULL,
+    owner_id   INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    color      TEXT NOT NULL,
+    polygon    TEXT NOT NULL,
+    trigger    TEXT NOT NULL DEFAULT 'any',
+    object_id  TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS zones_camera ON zones(camera_id);
 `);
 
 // Older databases predate these columns. Add them in place so existing IDs,
@@ -157,6 +170,8 @@ ensureColumn('objects', 'candidate_score', 'REAL');
 ensureColumn('alerts', 'clip', 'TEXT');
 ensureColumn('alerts', 'repeats', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('alerts', 'last_seen_at', 'TEXT');
+ensureColumn('alerts', 'zone_name', 'TEXT');
+ensureColumn('alerts', 'zone_color', 'TEXT');
 // Which account an object belongs to. Sightings and alerts belong to their
 // object's owner. Everything from before accounts belongs to the admin (id 1).
 ensureColumn('objects', 'owner_id', 'INTEGER NOT NULL DEFAULT 1');
@@ -617,13 +632,47 @@ function normalizeMarker(marker = {}, fallback = {}) {
 
 // Give each new camera a separate starting spot so markers never stack up.
 function defaultMarker(placement) {
-  const rows = db.prepare('SELECT room_id AS roomId, outside FROM camera_placements WHERE building_id = ?')
-    .all(placement.buildingId);
-  const siblings = rows.filter((row) => Boolean(row.outside) === Boolean(placement.outside)
-    && (row.roomId ?? null) === (placement.roomId ?? null)).length;
   if (placement.outside) {
-    return { x: 7 + (siblings % 2) * 7, y: 38 + Math.floor(siblings / 2) * 16 };
+    const building = db.prepare('SELECT plan_x, plan_y, plan_w, plan_h FROM buildings WHERE id = ?')
+      .get(placement.buildingId) || {};
+    const bx = Number.isFinite(building.plan_x) ? building.plan_x : 12;
+    const by = Number.isFinite(building.plan_y) ? building.plan_y : 14;
+    const bw = Number.isFinite(building.plan_w) ? building.plan_w : 76;
+    const bh = Number.isFinite(building.plan_h) ? building.plan_h : 72;
+    const left = bx, right = bx + bw, top = by, bottom = by + bh;
+    const padX = 4, padY = 4;
+    const topY = Math.max(padY, top - padY * 2);
+    const bottomY = Math.min(100 - padY, bottom + padY * 2);
+    const leftX = Math.max(padX, left - padX * 2);
+    const rightX = Math.min(100 - padX, right + padX * 2);
+    const mix = (a, b, f) => a + (b - a) * f;
+    const alongX = [0.25, 0.5, 0.75].map((f) => mix(left, right, f));
+    const alongY = [0.25, 0.5, 0.75].map((f) => mix(top, bottom, f));
+    const spots = [
+      { x: alongX[1], y: topY }, { x: alongX[2], y: topY },
+      { x: rightX, y: alongY[0] }, { x: rightX, y: alongY[1] }, { x: rightX, y: alongY[2] },
+      { x: alongX[2], y: bottomY }, { x: alongX[1], y: bottomY }, { x: alongX[0], y: bottomY },
+      { x: leftX, y: alongY[2] }, { x: leftX, y: alongY[1] }, { x: leftX, y: alongY[0] },
+      { x: alongX[0], y: topY },
+    ];
+    const existing = db.prepare('SELECT camera_x AS x, camera_y AS y FROM camera_placements WHERE building_id = ? AND outside = 1')
+      .all(placement.buildingId);
+    const isFree = (spot) => existing.every((m) => Math.hypot(m.x - spot.x, m.y - spot.y) > 6);
+    let candidates = spots.filter(isFree);
+    if (!candidates.length) candidates = spots.slice();
+    if (existing.length) {
+      let best = candidates[0], bestScore = -1;
+      for (const spot of candidates) {
+        const nearest = Math.min(...existing.map((m) => Math.hypot(m.x - spot.x, m.y - spot.y)));
+        if (nearest > bestScore) { bestScore = nearest; best = spot; }
+      }
+      return { x: best.x, y: best.y };
+    }
+    return { x: candidates[0].x, y: candidates[0].y };
   }
+  const siblings = db.prepare('SELECT room_id AS roomId, outside FROM camera_placements WHERE building_id = ?')
+    .all(placement.buildingId)
+    .filter((r) => !r.outside && ((r.roomId ?? null) === (placement.roomId ?? null))).length;
   // Start in the middle band of the room: the top is taken by the room's name
   // and ✕, the bottom by its "+ camera" button and resize corner.
   return { x: 20 + (siblings % 3) * 30, y: 55 + (Math.floor(siblings / 3) % 2) * 20 };
@@ -1044,6 +1093,72 @@ export function getObjectDetails(ownerId, id) {
   };
 }
 
+// ----- zones -----
+export function getZone(id, ownerId = null) {
+  const row = db.prepare('SELECT id, camera_id, owner_id, name, color, polygon, trigger, object_id, created_at FROM zones WHERE id = ?').get(id);
+  if (!row) return null;
+  if (ownerId !== null && row.owner_id !== ownerId) return null;
+  return {
+    id: row.id,
+    cameraId: row.camera_id,
+    ownerId: row.owner_id,
+    name: row.name,
+    color: row.color,
+    polygon: json(row.polygon, []),
+    trigger: row.trigger,
+    objectId: row.object_id,
+    createdAt: row.created_at,
+  };
+}
+
+export function listZones(ownerId, cameraId) {
+  return db.prepare('SELECT id, camera_id, owner_id, name, color, polygon, trigger, object_id, created_at FROM zones WHERE owner_id = ? AND camera_id = ? ORDER BY created_at')
+    .all(ownerId, cameraId).map((row) => getZone(row.id));
+}
+
+export function createZone(cameraId, ownerId, body = {}) {
+  const name = placementName(body.name || 'Zone', 'Zone');
+  const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : '#3498db';
+  if (!Array.isArray(body.polygon) || body.polygon.length < 3) throw new Error('Zone needs at least 3 points');
+  const polygon = body.polygon.map((p) => ({
+    x: clamp(Number(p?.x), 0, 1, 0),
+    y: clamp(Number(p?.y), 0, 1, 0),
+  }));
+  const trigger = body.trigger === 'object' ? 'object' : 'any';
+  const objectId = trigger === 'object' && typeof body.objectId === 'string' ? body.objectId : null;
+  const id = crypto.randomUUID();
+  db.prepare('INSERT INTO zones (id, camera_id, owner_id, name, color, polygon, trigger, object_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, cameraId, ownerId, name, color, JSON.stringify(polygon), trigger, objectId, new Date().toISOString());
+  return getZone(id);
+}
+
+export function updateZone(id, ownerId, body = {}) {
+  const zone = getZone(id, ownerId);
+  if (!zone) return null;
+  const sets = [];
+  const args = [];
+  if (typeof body.name === 'string') { sets.push('name = ?'); args.push(placementName(body.name, 'Zone')); }
+  if (typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)) { sets.push('color = ?'); args.push(body.color); }
+  if (Array.isArray(body.polygon) && body.polygon.length >= 3) {
+    const polygon = body.polygon.map((p) => ({ x: clamp(Number(p?.x), 0, 1, 0), y: clamp(Number(p?.y), 0, 1, 0) }));
+    sets.push('polygon = ?'); args.push(JSON.stringify(polygon));
+  }
+  if (body.trigger === 'any' || body.trigger === 'object') {
+    sets.push('trigger = ?'); args.push(body.trigger);
+    if (body.trigger === 'object' && typeof body.objectId === 'string') { sets.push('object_id = ?'); args.push(body.objectId); }
+    if (body.trigger === 'any') { sets.push('object_id = ?'); args.push(null); }
+  }
+  if (!sets.length) return zone;
+  args.push(id);
+  db.prepare(`UPDATE zones SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+  return getZone(id, ownerId);
+}
+
+export function deleteZone(id, ownerId) {
+  const result = db.prepare('DELETE FROM zones WHERE id = ? AND owner_id = ?').run(id, ownerId);
+  return result.changes > 0;
+}
+
 // Removing an object also removes its sightings, alerts and event history (FK cascade).
 // Only return files no other sighting still references — snapshots are shared
 // when two sightings captured the identical frame.
@@ -1101,7 +1216,7 @@ export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60 } 
 // Build the first MIN_SIGHTINGS sightings quickly (so a newly parked car is
 // visible and nameable), then stop recording while it stays in view. A later
 // arrival is a new sighting. The gap guards against brief detection flicker.
-export function recordSighting({ object, camera, confidence, bbox, snapshot, seenAt, sightingGapMs, alertCooldownMs, wasPresent }) {
+export function recordSighting({ object, camera, confidence, bbox, snapshot, seenAt, sightingGapMs, alertCooldownMs, wasPresent, zoneName = null, zoneColor = null }) {
   const current = db.prepare('SELECT sightings, archived FROM objects WHERE id = ?').get(object.id);
   const count = current.sightings;
   const buildingUp = count < MIN_SIGHTINGS;
@@ -1133,7 +1248,9 @@ export function recordSighting({ object, camera, confidence, bbox, snapshot, see
   // create or fold alerts for it until it is restored.
   const mayAlert = !current.archived && (Boolean(object.named) || firstAlert);
   if (seen >= MIN_SIGHTINGS && !quiet && mayAlert) {
-    const message = `${object.name} showed up in camera ${camera.name}`;
+    const message = zoneName
+      ? `${object.name} entered zone ${zoneName} in camera ${camera.name}`
+      : `${object.name} showed up in camera ${camera.name}`;
     // Repeat sightings fold into one unacknowledged alert so the dropdown and
     // the clip folder don't grow with every re-arrival.
     const active = db.prepare(`SELECT id FROM alerts
@@ -1144,20 +1261,20 @@ export function recordSighting({ object, camera, confidence, bbox, snapshot, see
     let createdAt = seenAt;
     if (active) {
       alertId = active.id;
-      db.prepare('UPDATE alerts SET sighting_id = ?, last_seen_at = ?, repeats = repeats + 1 WHERE id = ?')
-        .run(sightingId, seenAt, alertId);
+      db.prepare('UPDATE alerts SET sighting_id = ?, last_seen_at = ?, repeats = repeats + 1, zone_name = COALESCE(?, zone_name), zone_color = COALESCE(?, zone_color) WHERE id = ?')
+        .run(sightingId, seenAt, zoneName, zoneColor, alertId);
       const updated = db.prepare('SELECT created_at, repeats FROM alerts WHERE id = ?').get(alertId);
       createdAt = updated.created_at;
       repeats = updated.repeats;
     } else {
       const inserted = db.prepare(`INSERT INTO alerts(object_id, sighting_id, camera_id, camera_name,
-        message, created_at, last_seen_at, repeats) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`)
-        .run(object.id, sightingId, camera.id, camera.name, message, seenAt, seenAt);
+        message, created_at, last_seen_at, repeats, zone_name, zone_color) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`)
+        .run(object.id, sightingId, camera.id, camera.name, message, seenAt, seenAt, zoneName, zoneColor);
       alertId = Number(inserted.lastInsertRowid);
     }
     alert = {
       id: alertId, message, cameraName: camera.name, createdAt, lastSeen: seenAt,
-      repeats, objectId: object.id,
+      repeats, objectId: object.id, zoneName, zoneColor,
     };
   }
   return { sighting: sightingRow(db.prepare(`${SIGHTING_SELECT} WHERE s.id = ?`).get(sightingId)), alert };
@@ -1165,6 +1282,7 @@ export function recordSighting({ object, camera, confidence, bbox, snapshot, see
 
 const ALERT_SELECT = `SELECT a.id, a.object_id, a.sighting_id, a.camera_id, a.camera_name,
   a.message, a.created_at, a.last_seen_at, a.repeats, a.ack, a.clip,
+  a.zone_name, a.zone_color,
   (SELECT ac.archive_date FROM alert_archive_clips ac WHERE ac.alert_id = a.id
    ORDER BY ac.archive_date DESC LIMIT 1) AS archive_date,
   o.name, o.identifier, o.kind, o.owner_id, s.snapshot
@@ -1190,6 +1308,8 @@ function alertRow(row) {
     hasClip: Boolean(row.clip),
     clip: row.clip || null,
     snapshot: row.snapshot || null,
+    zoneName: row.zone_name || null,
+    zoneColor: row.zone_color || null,
   };
 }
 

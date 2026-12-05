@@ -407,6 +407,9 @@ focus.hdBtn.addEventListener('click', () => {
   loadFocusStream();
 });
 document.getElementById('focus-close').addEventListener('click', closeFocus);
+document.getElementById('focus-zone').addEventListener('click', () => {
+  if (focus.camera) location.href = `/zones.html?camera=${encodeURIComponent(focus.camera.id)}`;
+});
 document.getElementById('focus-fullscreen').addEventListener('click', () => {
   if (document.fullscreenElement) document.exitFullscreen();
   else focus.el.requestFullscreen?.();
@@ -1955,13 +1958,17 @@ function renderAlertList() {
         <button type="button" class="alert-item ${a.ack ? 'acked' : ''}" data-alert="${a.id}">
           ${a.snapshot ? `<img src="${snapshotUrl(a.snapshot)}" alt="" class="alert-thumb">` : ''}
           <span class="alert-text">
-            <strong>${esc(a.message)}</strong>
+            <strong data-alert-color="${esc(a.zoneColor || '')}">${esc(a.message)}</strong>
             <span class="hint">${esc(a.cameraName)} · ${esc(when(a.createdAt))}${esc(repeats)}${esc(last)}</span>
           </span>
           <span class="alert-play">${a.hasClip ? '▶ clip' : 'view'}</span>
         </button>`;
     }).join('')
     : '<p class="hint">No alerts yet.</p>';
+  for (const el of alertsList.querySelectorAll('strong[data-alert-color]')) {
+    const color = el.getAttribute('data-alert-color');
+    if (color) el.style.color = color;
+  }
 }
 
 

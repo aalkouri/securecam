@@ -20,13 +20,14 @@ import { ALERT_CLIP_DIR, removeAlertClip, cleanOrphanClips } from './clips.js';
 import { startArchiveJob, listArchives, extractArchive, archiveClipPath } from './archives.js';
 import {
   SNAPSHOT_DIR, setSetting, listObjects, getObject, renameObject, deleteObject,
-  updateObjectDetails, setObjectArchived, listObjectEvents, getObjectDetails,
+  setObjectArchived, listObjectEvents, getObjectDetails,
   listSightings, listAlerts, getAlert, ackAlerts, cleanupSnapshots,
   consolidateAlerts, pruneOldAlerts, closeDatabase, ownsSnapshot,
   listBuildings, createBuilding, createRoom, updateRoomLayout, updateBuildingLayout,
   renameBuilding, renameRoom, deleteRoom, resolveCameraPlacement, setCameraPlacement,
   deleteCameraPlacement, getCameraPlacements, updateCameraMarker,
   ensureCameraPlacements, deleteOwnerData,
+  listZones, createZone, updateZone, deleteZone, getZone,
 } from './database.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -332,6 +333,38 @@ app.post('/api/cameras/:id/hd', async (req, res) => {
   res.status(504).json({ error: lastError || 'HD stream took too long to start' });
 });
 
+// ---------- zones ----------
+app.get('/api/cameras/:id/zones', (req, res) => {
+  if (!findCamera(req.params.id, req)) return res.status(404).json({ error: 'Camera not found' });
+  res.json(listZones(req.user.id, req.params.id));
+});
+
+app.post('/api/cameras/:id/zones', (req, res) => {
+  if (!findCamera(req.params.id, req)) return res.status(404).json({ error: 'Camera not found' });
+  try {
+    res.status(201).json(createZone(req.params.id, req.user.id, req.body || {}));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/zones/:id', (req, res) => {
+  if (!getZone(req.params.id, req.user.id)) return res.status(404).json({ error: 'Zone not found' });
+  try {
+    const zone = updateZone(req.params.id, req.user.id, req.body || {});
+    if (!zone) return res.status(404).json({ error: 'Zone not found' });
+    res.json(zone);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/zones/:id', (req, res) => {
+  if (!getZone(req.params.id, req.user.id)) return res.status(404).json({ error: 'Zone not found' });
+  deleteZone(req.params.id, req.user.id);
+  res.json({ ok: true });
+});
+
 // ---------- detection / database ----------
 app.get('/api/detection/status', (req, res) => res.json(detection.status(req.user.id)));
 
@@ -375,10 +408,9 @@ app.use('/api/objects/:id', (req, res, next) => {
 app.patch('/api/objects/:id', (req, res) => {
   try {
     const body = req.body || {};
-    // Confirming a name marks the object as named; saving description fields
-    // alone does not change the naming workflow.
+    // Only the name is editable from the UI; tracked details are read-only.
     if (typeof body.name === 'string' && !body.archived) renameObject(req.params.id, body.name);
-    res.json(updateObjectDetails(req.params.id, body));
+    res.json(getObject(req.params.id, req.user.id));
   } catch (err) {
     res.status(err.message === 'Object not found' ? 404 : 400).json({ error: err.message });
   }

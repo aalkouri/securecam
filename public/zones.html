@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SecureCam — Zones</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</a>
+    <div class="actions">
+      <a class="detection-button" href="/" title="Back to dashboard">Back to dashboard</a>
+    </div>
+  </header>
+  <main>
+    <h2 id="zone-title">Modify Zone</h2>
+    <p class="hint" id="zone-camera"></p>
+    <div class="zone-stage" id="zone-stage">
+      <video id="zone-video" muted playsinline autoplay></video>
+      <canvas id="zone-canvas"></canvas>
+    </div>
+    <div class="zone-controls">
+      <button id="add-square" class="primary">Add square zone</button>
+      <button id="add-draw">Draw zone</button>
+      <button id="finish-draw" class="hidden">Finish drawing</button>
+      <button id="cancel-draw" class="hidden">Cancel</button>
+      <span class="hint" id="zone-mode-hint"></span>
+    </div>
+    <div class="zone-list-wrap">
+      <h3>Current zones</h3>
+      <div id="zone-list"></div>
+    </div>
+    <div class="error" id="zone-error" role="alert"></div>
+  </main>
+  <script src="/vendor/hls.js/hls.min.js"></script>
+  <script src="/zones.js"></script>
+</body>
+</html>

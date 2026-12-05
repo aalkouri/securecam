@@ -30,15 +30,6 @@ const GROUPS = {
   animals: ['cat', 'dog'],
 };
 const GROUP_LABEL = { person: 'people', vehicles: 'vehicles', animals: 'animals' };
-const DETAIL_FIELDS = [
-  ['color', 'Color', 'color-options', ''],
-  ['vehicleType', 'Vehicle type', 'vehicle-type-options', ''],
-  ['make', 'Make', '', ''],
-  ['model', 'Model', '', ''],
-  ['licensePlate', 'License plate', '', 'maxlength="16"'],
-  ['action', 'Action', 'action-options', ''],
-  ['notes', 'Notes', '', 'maxlength="240"'],
-];
 const params = new URLSearchParams(location.search);
 let buildings = [];
 let cameras = [];
@@ -87,13 +78,6 @@ async function loadStatus() {
   renderStatus(await api('/api/detection/status'));
 }
 
-function detailInputs(o) {
-  return `<div class="detail-grid">${DETAIL_FIELDS.map(([key, label, list, extra]) => `
-    <label class="${key === 'notes' ? 'wide' : ''}">${label}
-      <input type="text" data-detail="${key}" value="${esc(o[key] || '')}" ${list ? `list="${list}"` : ''} ${extra} autocomplete="off">
-    </label>`).join('')}</div>`;
-}
-
 function cardHistory(o) {
   const events = (eventsByObject.get(o.id) || []).slice(0, 3);
   if (!events.length) return '';
@@ -111,7 +95,7 @@ function renderObjects() {
     const groupMatch = archivedView || !kinds
       ? (archivedView || !o.named)
       : kinds.includes(o.kind);
-    const text = `${o.name} ${o.identifier} ${o.color} ${o.make} ${o.model} ${o.licensePlate} ${o.action}`;
+    const text = `${o.name} ${o.identifier} ${o.kind}`;
     return groupMatch && (!query || text.toLowerCase().includes(query));
   });
   $('objects').innerHTML = visible.length
@@ -134,9 +118,8 @@ function renderObjects() {
               ${archivedView ? '<span class="detail-chip archived">Archived</span>' : ''}
             </div>
             ${o.candidateName ? `<div class="hint">Possible match for ${esc(o.candidateName)} · ${pct(o.candidateScore)}</div>` : ''}
-            ${detailInputs(o)}
             <div class="card-actions">
-              <button type="button" class="card-btn" data-details="${esc(o.id)}">Save details</button>
+              <button type="button" class="card-btn" data-save-name="${esc(o.id)}">Save name</button>
               <button type="button" class="card-btn" data-open="${esc(o.id)}">View details</button>
               ${!archivedView && !o.named ? `<button type="button" class="card-btn primary-btn" data-confirm="${esc(o.id)}">Confirm name</button>` : ''}
               ${archivedView ? `<button type="button" class="card-btn primary-btn" data-restore="${esc(o.id)}">Restore to detected objects</button>` : ''}
@@ -190,8 +173,7 @@ async function loadEvents() {
 
 async function loadSightings() {
   const objectId = $('sighting-filter').value;
-  const cameraQuery = selectedCameraId ? `&cameraId=${encodeURIComponent(selectedCameraId)}` : '';
-  const rows = await api(`/api/sightings?limit=60${objectId ? `&objectId=${encodeURIComponent(objectId)}` : ''}${cameraQuery}`);
+  const rows = await api(`/api/sightings?limit=60${objectId ? `&objectId=${encodeURIComponent(objectId)}` : ''}`);
   $('sightings').innerHTML = rows.length
     ? rows.map((s) => `
         <article class="sighting-card">
@@ -293,12 +275,12 @@ $('detection-save').addEventListener('click', async () => {
 $('objects').addEventListener('click', async (e) => {
   const openButton = e.target.closest('[data-open]');
   const confirmButton = e.target.closest('[data-confirm]');
-  const detailsButton = e.target.closest('[data-details]');
+  const saveNameButton = e.target.closest('[data-save-name]');
   const viewButton = e.target.closest('[data-view]');
   const archiveButton = e.target.closest('[data-archive]');
   const restoreButton = e.target.closest('[data-restore]');
 
-  if (openButton && !confirmButton && !detailsButton && !viewButton && !archiveButton && !restoreButton) {
+  if (openButton && !confirmButton && !saveNameButton && !viewButton && !archiveButton && !restoreButton) {
     openObjectDetails(openButton.dataset.open);
     return;
   }
@@ -316,27 +298,27 @@ $('objects').addEventListener('click', async (e) => {
       renderObjects();
       renderSightingFilter();
       loadSightings();
+      loadEvents();
     } catch (err) {
       console.error(err);
     }
     return;
   }
 
-  if (detailsButton) {
-    const card = detailsButton.closest('.object-card');
-    const body = {};
-    for (const [key] of DETAIL_FIELDS) {
-      const input = card.querySelector(`[data-detail="${key}"]`);
-      if (input) body[key] = input.value;
-    }
+
+  if (saveNameButton) {
+    const card = saveNameButton.closest('.object-card');
+    const input = card.querySelector('.object-name');
+    const name = input ? input.value : '';
     try {
-      const updated = await api(`/api/objects/${detailsButton.dataset.details}`, {
+      const updated = await api(`/api/objects/${saveNameButton.dataset.saveName}`, {
         method: 'PATCH',
-        body: JSON.stringify(body),
+        body: JSON.stringify({ name }),
       });
       updateCachedObject(updated);
       renderObjects();
       renderSightingFilter();
+      loadSightings();
       loadEvents();
     } catch (err) {
       console.error(err);

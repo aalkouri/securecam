@@ -8,11 +8,24 @@ import { detect, loadModels, modelStatus } from './detector.js';
 import {
   MIN_SIGHTINGS, getSetting, setSetting, findMatch, findReviewCandidate,
   createObject, updateObjectSignature, recordSighting, saveSnapshot,
-  removeSnapshotIfUnreferenced, setAlertClip, counts,
+  removeSnapshotIfUnreferenced, setAlertClip, counts, listZones,
 } from './database.js';
 import { ALERT_CLIP_DIR, recordAlertClip, removeAlertClip } from './clips.js';
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
+
+function pointInPolygon(x, y, polygon) {
+  if (!Array.isArray(polygon) || polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x, yi = polygon[i].y;
+    const xj = polygon[j].x, yj = polygon[j].y;
+    const intersect = ((yi > y) !== (yj > y))
+      && (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
 const CAPTURE_TIMEOUT_MS = 15_000;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 
@@ -195,6 +208,19 @@ class DetectionLoop {
     nowPresent.add(key);
 
     const snapshot = saveSnapshot(item.snapshot);
+    // Zone crossing: if this detection lands inside a zone whose trigger
+    // matches (any object, or this named object), raise a zone-coloured alert.
+    const zones = listZones(owner, camera.id);
+    const [bx, by, bw, bh] = item.bbox;
+    const fw = item.frameWidth || 1;
+    const fh = item.frameHeight || 1;
+    const cx = (bx + bw / 2) / fw;
+    const cy = (by + bh / 2) / fh;
+    let zone = null;
+    for (const z of zones) {
+      if (z.trigger === 'object' && z.objectId && z.objectId !== object.id) continue;
+      if (pointInPolygon(cx, cy, z.polygon)) { zone = z; break; }
+    }
     const result = recordSighting({
       object, camera: { id: camera.id, name: camera.name },
       confidence: item.confidence,
@@ -204,6 +230,8 @@ class DetectionLoop {
       sightingGapMs: gap,
       alertCooldownMs: cooldown,
       wasPresent,
+      zoneName: zone ? zone.name : null,
+      zoneColor: zone ? zone.color : null,
     });
     if (!result.sighting) {
       // No sighting was kept. Drop the file only if no other sighting shares it.
