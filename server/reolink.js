@@ -13,6 +13,9 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const REQUEST_TIMEOUT_MS = 15_000;
+// A busy home connection can stall for a while in the middle of a large clip.
+const DOWNLOAD_STALL_MS = 45_000;
+const DOWNLOAD_TRIES = 3;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const MAX_CLIP_BYTES = 1024 * 1024 * 1024;
 // Cameras lock the account after repeated wrong passwords, so after one
@@ -22,10 +25,11 @@ const RSP_LOGIN_REQUIRED = -6;
 const CHANNEL = 0;
 
 export class ReolinkError extends Error {
-  constructor(message, code = null) {
+  constructor(message, code = null, { broken = false } = {}) {
     super(message);
     this.name = 'ReolinkError';
     this.code = code;
+    this.broken = broken; // the connection failed, so trying again may work
   }
 }
 
@@ -35,7 +39,7 @@ export function hasCardAccess(cam) {
 
 // ---------- requests ----------
 
-function open(cam, query, { method = 'GET', body = null } = {}) {
+function open(cam, query, { method = 'GET', body = null, timeout = REQUEST_TIMEOUT_MS } = {}) {
   const secure = cam.apiSecure !== false;
   return new Promise((resolve, reject) => {
     const req = (secure ? https : http).request({
@@ -47,9 +51,9 @@ function open(cam, query, { method = 'GET', body = null } = {}) {
       // Reolink cameras ship a self-signed certificate. The connection is
       // still encrypted, which is what keeps the password off the wire.
       rejectUnauthorized: false,
-      timeout: REQUEST_TIMEOUT_MS, // silence on the socket, not total time
+      timeout, // silence on the socket, not total time
     }, resolve);
-    req.on('timeout', () => req.destroy(new ReolinkError('The camera did not answer in time.')));
+    req.on('timeout', () => req.destroy(new ReolinkError('The camera did not answer in time.', null, { broken: true })));
     req.on('error', (err) => reject(connectionError(err)));
     req.end(body);
   });
@@ -64,7 +68,7 @@ function connectionError(err) {
   if (err.code === 'EPROTO' || /SSL/i.test(err.code || '')) {
     return new ReolinkError('The card access port did not answer with HTTPS. Check the port, or whether it is the camera\'s HTTP port.');
   }
-  return new ReolinkError('Could not reach the camera for card access.');
+  return new ReolinkError('Could not reach the camera for card access.', null, { broken: true });
 }
 
 async function readBody(res) {
@@ -183,8 +187,8 @@ export function checkRecordingName(value) {
   return name;
 }
 
-function searchParam(start, end, onlyStatus) {
-  return { Search: { channel: CHANNEL, onlyStatus, streamType: 'main', StartTime: start, EndTime: end } };
+function searchParam(start, end, onlyStatus, streamType = 'main') {
+  return { Search: { channel: CHANNEL, onlyStatus, streamType, StartTime: start, EndTime: end } };
 }
 
 // Days of a month ("2026-12") that have recordings.
@@ -231,6 +235,39 @@ export async function listRecordings(cam, date) {
   return [...clips.values()].sort((a, b) => String(b.start).localeCompare(String(a.start)));
 }
 
+function parseStamp(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(String(value || ''));
+  const ms = match ? Date.UTC(match[1], match[2] - 1, ...match.slice(3).map(Number)) : NaN;
+  if (!Number.isFinite(ms)) throw new ReolinkError('Unknown recording.');
+  return ms;
+}
+
+// The camera saves a small copy next to each recording, under another name and
+// starting a few seconds off. Returns the name of the one that covers the same
+// time as the recording from `start` to `end`, or null.
+export async function findSmallCopy(cam, start, end) {
+  const from = parseStamp(start);
+  const to = parseStamp(end);
+  const time = (ms) => {
+    const d = new Date(ms);
+    return {
+      year: d.getUTCFullYear(), mon: d.getUTCMonth() + 1, day: d.getUTCDate(),
+      hour: d.getUTCHours(), min: d.getUTCMinutes(), sec: d.getUTCSeconds(),
+    };
+  };
+  const reply = await command(cam, 'Search', searchParam(time(from), time(to), 0, 'sub'));
+  let best = null;
+  let most = Math.max(1000, (to - from) / 2); // it has to cover at least half
+  for (const file of reply.value?.SearchResult?.File || []) {
+    if (file.type && file.type !== 'sub') continue;
+    try {
+      const shared = Math.min(to, parseStamp(stamp(file.EndTime))) - Math.max(from, parseStamp(stamp(file.StartTime)));
+      if (shared >= most) { best = checkRecordingName(file.name); most = shared; }
+    } catch { /* not a recording */ }
+  }
+  return best;
+}
+
 function isMp4(file) {
   const fd = fs.openSync(file, 'r');
   try {
@@ -242,8 +279,18 @@ function isMp4(file) {
 }
 
 // Copy one recording off the card into `target`. Throws, and leaves no file,
-// unless a complete MP4 arrived.
+// unless a complete MP4 arrived. A copy that breaks off is started again.
 export async function downloadRecording(cam, name, target) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await copyRecording(cam, name, target);
+    } catch (err) {
+      if (!err.broken || tries >= DOWNLOAD_TRIES) throw err;
+    }
+  }
+}
+
+async function copyRecording(cam, name, target) {
   const source = checkRecordingName(name);
   const temp = `${target}.part`;
   try {
@@ -251,7 +298,7 @@ export async function downloadRecording(cam, name, target) {
       const token = await tokenFor(cam);
       const res = await open(cam, {
         cmd: 'Download', source, output: source.split('/').pop(), token,
-      });
+      }, { timeout: DOWNLOAD_STALL_MS });
       if (res.statusCode !== 200) {
         res.resume();
         throw new ReolinkError('The camera would not send that recording.');
@@ -267,7 +314,7 @@ export async function downloadRecording(cam, name, target) {
       try {
         await pipeline(res, limit, fs.createWriteStream(temp));
       } catch (err) {
-        throw err instanceof ReolinkError ? err : new ReolinkError('The connection broke while copying the recording.');
+        throw err instanceof ReolinkError ? err : new ReolinkError('The connection broke while copying the recording.', null, { broken: true });
       }
       if (isMp4(temp)) break;
       // An expired token is answered with a small JSON error instead of video.

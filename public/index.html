@@ -57,7 +57,13 @@
       <button class="primary" id="empty-add-btn">+ Add camera</button>
     </div>
     <p class="feed-hint" id="feed-hint">Click a camera below to show its feed here.</p>
-    <div class="grid" id="grid"></div>
+    <!-- The main feed (added by app.js), with the other cameras as small still
+         pictures beside it. Clicking one makes it the main feed. -->
+    <div class="grid" id="grid">
+      <div class="side-cams hidden" id="side-cams" role="group" aria-label="Other cameras">
+        <div class="side-cams-list" id="side-cams-list"></div>
+      </div>
+    </div>
 
     <!-- Building layout. It opens locked: the cameras (to view them), the
          "+ camera" buttons and the building's corner resize handle respond.
@@ -122,6 +128,7 @@
     <div class="clip-panel">
       <div class="clip-bar">
         <span id="clip-title"></span>
+        <button type="button" id="clip-full" class="hidden">Load full quality</button>
         <button class="icon" id="clip-close" title="Close (Esc)">✕</button>
       </div>
       <video id="clip-video" controls playsinline></video>

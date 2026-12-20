@@ -117,6 +117,7 @@ function renderObjects() {
               ${o.named ? '<span class="detail-chip">Named</span>' : '<span class="detail-chip pending">Unnamed</span>'}
               ${archivedView ? '<span class="detail-chip archived">Archived</span>' : ''}
             </div>
+            <div class="object-dates"><strong>Last seen</strong> ${when(o.lastSeen || o.firstSeen)}<br><span class="hint">First seen ${when(o.firstSeen)}</span></div>
             ${o.candidateName ? `<div class="hint">Possible match for ${esc(o.candidateName)} · ${pct(o.candidateScore)}</div>` : ''}
             <div class="card-actions">
               <button type="button" class="card-btn" data-save-name="${esc(o.id)}">Save name</button>

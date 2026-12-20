@@ -1,5 +1,5 @@
 // A stand-in for a Reolink camera's HTTP API, for tests and for trying the Card
-// panel without hardware:  node test/fake-reolink.mjs 8098 [clip.mp4]
+// panel without hardware:  node test/fake-reolink.mjs 8098 [clip.mp4] [small.mp4]
 // Username "admin", password "test-only". It follows the documented replies;
 // it does not prove how a particular camera's firmware behaves.
 import fs from 'node:fs';
@@ -8,9 +8,9 @@ import { pathToFileURL } from 'node:url';
 
 export const PASSWORD = 'test-only';
 
-export function createFakeCamera({ mp4 = Buffer.from('\0\0\0\x08ftypfake'), pageSize = 40, clips = [] } = {}) {
+export function createFakeCamera({ mp4 = Buffer.from('\0\0\0\x08ftypfake'), small = mp4, pageSize = 40, clips = [], breaks = 0 } = {}) {
   const state = {
-    logins: 0, token: null, commands: [], formatted: false, zoom: 4, mp4, clips,
+    logins: 0, token: null, commands: [], formatted: false, zoom: 4, mp4, small, clips, breaks,
     rec: {
       enable: 1,
       overwrite: 1,
@@ -31,7 +31,7 @@ export function createFakeCamera({ mp4 = Buffer.from('\0\0\0\x08ftypfake'), page
           return ok({ SearchResult: { Status: [{ year: s.StartTime.year, mon: s.StartTime.mon, table: table.join('') }] } });
         }
         const File = state.clips
-          .filter((c) => stampOf(c.EndTime) >= stampOf(s.StartTime) && stampOf(c.StartTime) <= stampOf(s.EndTime))
+          .filter((c) => c.type === s.streamType && stampOf(c.EndTime) >= stampOf(s.StartTime) && stampOf(c.StartTime) <= stampOf(s.EndTime))
           .slice(0, pageSize);
         return ok({ SearchResult: { channel: 0, File } });
       }
@@ -66,8 +66,13 @@ export function createFakeCamera({ mp4 = Buffer.from('\0\0\0\x08ftypfake'), page
     if (cmd === 'Snap') return res.end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
     if (cmd === 'Download') {
       if (!state.clips.some((c) => c.name === query.get('source'))) return json(fail(cmd, -4));
-      res.setHeader('Content-Length', state.mp4.length);
-      return res.end(state.mp4);
+      const file = query.get('source').includes('RecS') ? state.small : state.mp4;
+      res.setHeader('Content-Length', file.length);
+      if (state.breaks > 0) { // cut the line partway
+        state.breaks -= 1;
+        return res.write(file.subarray(0, 4), () => res.destroy());
+      }
+      return res.end(file);
     }
     return json(reply(cmd, JSON.parse(body)[0]));
   });
@@ -84,13 +89,23 @@ export function fakeClip(date, hour, min, seconds = 20) {
   };
 }
 
+// The small copy a camera keeps of a recording, starting two seconds earlier.
+export function smallCopy(clip) {
+  return {
+    ...clip, type: 'sub', size: '260000', name: clip.name.replace('RecM', 'RecS'),
+    StartTime: { ...clip.StartTime, min: clip.StartTime.min - 1, sec: 58 },
+  };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const now = new Date();
   const p = (n) => String(n).padStart(2, '0');
   const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
   const { server } = createFakeCamera({
     mp4: process.argv[3] ? fs.readFileSync(process.argv[3]) : undefined,
-    clips: [1, 3, 7, 8, 9].flatMap((h) => [fakeClip(today, h, 5), fakeClip(today, h, 40, 45)]),
+    small: process.argv[4] ? fs.readFileSync(process.argv[4]) : undefined,
+    // The clips at 40 minutes past have no small copy.
+    clips: [1, 3, 7, 8, 9].flatMap((h) => [fakeClip(today, h, 5), smallCopy(fakeClip(today, h, 5)), fakeClip(today, h, 40, 45)]),
   });
   server.listen(Number(process.argv[2] || 8098), '127.0.0.1', () => console.log('Simulated camera ready'));
 }

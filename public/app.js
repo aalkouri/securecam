@@ -230,7 +230,7 @@ function createTile(camera) {
     if (action === 'edit') openDialog(tile.camera);
     if (action === 'open') openFocus(tile.camera);
   });
-  grid.appendChild(el);
+  grid.prepend(el);
   tiles.set(camera.id, tile);
   return tile;
 }
@@ -248,12 +248,87 @@ function updateFeedHint() {
   if (!feedHint) return;
   const camera = cameras.find((c) => c.id === selectedCameraId);
   feedHint.textContent = camera
-    ? `Showing ${camera.name}. Click a camera below to change the feed.`
+    ? `Showing ${camera.name}. Click ${cameras.length > 1 ? 'a small picture or ' : ''}a camera below to change the feed.`
     : 'Click a camera below to show its feed here.';
 }
 
-// Only one tile is mounted at a time. Clicking a floor-plan marker replaces the
-// feed with that camera and remembers the choice for the next visit.
+// ---------- side cameras ----------
+// Every camera except the one in the main feed, as a small still picture: the
+// newest frame, or one from the last SD card clip if the camera is not live.
+const sideWrap = document.getElementById('side-cams');
+const sideList = document.getElementById('side-cams-list');
+const sideCams = new Map(); // id -> { el, loadedAt, loading, key }
+const STILL_REFRESH_MS = 15_000;
+
+function stillTime({ at, source }) {
+  const date = new Date(at); // a card time has no zone and is shown as it is
+  const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const today = date.toDateString() === new Date().toDateString();
+  const label = today ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  return source === 'card' ? `SD card clip · ${label}` : label;
+}
+
+async function loadStill(id, side) {
+  if (side.loading || document.hidden || Date.now() - side.loadedAt < STILL_REFRESH_MS) return;
+  side.loading = true;
+  try {
+    const still = await api(`/api/cameras/${id}/still`);
+    const img = side.el.querySelector('img');
+    img.classList.toggle('hidden', !still.url);
+    if (still.url && img.getAttribute('src') !== still.url) img.src = still.url;
+    side.el.querySelector('.side-time').textContent = still.url ? stillTime(still) : '';
+    side.el.querySelector('.side-empty').classList.toggle('hidden', Boolean(still.url));
+    // Without a picture yet, look again at the next refresh.
+    side.loadedAt = still.url ? Date.now() : 0;
+  } catch {
+    side.loadedAt = Date.now();
+  } finally {
+    side.loading = false;
+  }
+}
+
+function createSideCam(camera) {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = 'side-cam';
+  el.innerHTML = `<span class="side-picture"><span class="side-empty">No picture yet</span><img class="hidden" alt=""></span>
+    <span class="side-label"><span class="badge"></span><span class="side-name"></span></span>
+    <span class="side-time"></span>`;
+  el.addEventListener('click', () => {
+    selectCamera(camera.id);
+    // This box is gone now, so keep the keyboard's place on the main feed.
+    tiles.get(camera.id)?.el.querySelector('[data-action="open"]')?.focus({ preventScroll: true });
+  });
+  return { el, loadedAt: 0, loading: false, key: '' };
+}
+
+function renderSideCams() {
+  const others = cameras.filter((c) => c.id !== selectedCameraId);
+  for (const [id, side] of sideCams) {
+    if (others.some((c) => c.id === id)) continue;
+    side.el.remove();
+    sideCams.delete(id);
+  }
+  others.forEach((camera, i) => {
+    let side = sideCams.get(camera.id);
+    if (!side) {
+      side = createSideCam(camera);
+      sideCams.set(camera.id, side);
+    }
+    if (sideList.children[i] !== side.el) sideList.insertBefore(side.el, sideList.children[i] || null);
+    const key = configKey(camera);
+    if (side.key !== key) { side.key = key; side.loadedAt = 0; }
+    side.el.querySelector('.side-name').textContent = camera.name;
+    side.el.querySelector('.badge').className = `badge ${camera.enabled ? camera.status.state : 'disabled'}`;
+    side.el.title = `Show ${camera.name} in the main feed`;
+    side.el.setAttribute('aria-label', side.el.title);
+    loadStill(camera.id, side);
+  });
+  sideWrap.classList.toggle('hidden', !others.length);
+}
+
+// Only one live tile is mounted at a time. Clicking a small picture or a
+// floor-plan marker replaces the feed with that camera and remembers the choice for the next visit.
 function selectCamera(id) {
   const camera = cameras.find((c) => c.id === id);
   if (!camera) return;
@@ -274,6 +349,7 @@ function selectCamera(id) {
   clearTimeout(tile.selectTimer);
   tile.selectTimer = setTimeout(() => tile.el.classList.remove('selected'), 1600);
   updateFeedHint();
+  renderSideCams();
   renderFloorplanCameras();
   window.scrollTo(0, 0);
 }
@@ -314,6 +390,7 @@ async function refresh() {
     renderStatus(tile);
   }
   updateFeedHint();
+  renderSideCams();
   renderFloorplanCameras();
 }
 
@@ -2067,6 +2144,7 @@ function closeClip() {
   clipVideo.removeAttribute('src');
   clipVideo.load();
   clipModal.classList.add('hidden');
+  cardClipClosed();
   activeClipAlert = null;
 }
 

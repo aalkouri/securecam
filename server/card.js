@@ -14,7 +14,7 @@ const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const CONVERT_TIMEOUT_MS = 10 * 60 * 1000;
-const FILE_RE = /^[0-9a-f-]{36}_[0-9a-f]{32}_(original|hevc|avc)\.mp4$/;
+const FILE_RE = /^[0-9a-f-]{36}_[0-9a-f]{32}_(original|hevc|avc|small)\.mp4$/;
 
 // ---------- cache ----------
 
@@ -38,10 +38,11 @@ function cleanCardCache() {
 }
 
 // One heavy job at a time, so several viewers cannot swamp a camera or the CPU.
-let queue = Promise.resolve();
-function inTurn(job) {
-  const run = queue.then(job);
-  queue = run.catch(() => {});
+// Small copies have their own line and never wait for a long 4K copy.
+const queues = { full: Promise.resolve(), small: Promise.resolve() };
+function inTurn(line, job) {
+  const run = queues[line].then(job);
+  queues[line] = run.catch(() => {});
   return run;
 }
 
@@ -63,7 +64,7 @@ function convert(source, target, variant) {
     proc.on('close', (code) => finish(code === 0));
   });
   return (async () => {
-    const ok = variant === 'avc'
+    const ok = variant !== 'hevc'
       ? await run([])
       : await run(['-tag:v', 'hvc1']) || await run([]);
     if (!ok) {
@@ -76,12 +77,12 @@ function convert(source, target, variant) {
 
 const pending = new Map(); // file name -> promise, so a double click shares one job
 
-async function prepare(cam, recordingName, variant) {
+export async function prepare(cam, recordingName, variant) {
   const id = crypto.createHash('sha256').update(recordingName).digest('hex').slice(0, 32);
   const fileName = (v) => `${cam.id}_${id}_${v}.mp4`;
   const want = fileName(variant);
   if (!pending.has(want)) {
-    pending.set(want, inTurn(async () => {
+    pending.set(want, inTurn(variant === 'small' ? 'small' : 'full', async () => {
       cleanCardCache();
       const target = path.join(CARD_CACHE_DIR, want);
       if (fs.existsSync(target)) return;
@@ -145,6 +146,15 @@ export function registerCardRoutes(app, findCamera) {
 
   route('post', '/prepare', async (cam, req, res) => {
     const name = reolink.checkRecordingName(req.body?.name);
+    // A small copy opens within seconds. Without one, go straight to the full
+    // recording; the reply's `variant` tells the page which it got.
+    if (req.body?.small) {
+      const small = await reolink.findSmallCopy(cam, req.body.start, req.body.end);
+      if (small) {
+        const file = await prepare(cam, small, 'small');
+        return res.json({ url: `/api/cameras/${cam.id}/card/file/${file}`, variant: 'small' });
+      }
+    }
     const variant = req.body?.original ? 'original' : (req.body?.hevc ? 'hevc' : 'avc');
     const file = await prepare(cam, name, variant);
     res.json({ url: `/api/cameras/${cam.id}/card/file/${file}`, variant });

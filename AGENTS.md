@@ -31,6 +31,7 @@ h264 even when the stream is H.265). RTSP must be enabled in the Reolink app.
 | `server/streams.js` | ffprobe/ffmpeg process manager |
 | `server/reolink.js` | Client for the Reolink camera HTTP API (SD card, zoom, snapshot, schedule) |
 | `server/card.js` | `/api/cameras/:id/card...` routes and the `data/card-cache/` clip cache |
+| `server/stills.js` | Small still picture per camera for the dashboard's side boxes, kept in `data/stills/` |
 | `server/archives.js`, `server/offsite.js` | Nightly alert-clip ZIPs; verified move to cloud storage with rclone |
 | `server/database.js` | SQLite (`node:sqlite`) objects, sightings, alerts, detection settings |
 | `server/detector.js` | ONNX detection (YOLOv8n) + 512-d vehicle re-ID (YOLO26n-ReID) |
@@ -126,6 +127,22 @@ Only plain filenames are accepted, so a camera URL can never reach other files
 on disk. Clips are not committed: `data/` is gitignored, and clips taken from
 elsewhere (e.g. YouTube samples) are not ours to redistribute.
 
+## Dashboard: one main feed, small pictures beside it
+
+Only the selected camera plays video (`selectCamera` in `public/app.js`). The
+others are small still pictures to its right (`renderSideCams`; a row below it
+on a phone), and clicking one makes it the main feed. The owner asked for this,
+and for a clear gap between this area and the building layout.
+
+- `GET /api/cameras/:id/still` answers `{url, at, source}` and the page asks
+  every 15s. The picture is the newest frame of the grid stream, decoded from
+  the HLS segment already on disk, so it costs the camera nothing.
+- Without a live stream, a frame of the newest SD card clip is used
+  (`source: 'card'`): only from the camera's small copy, in the background, and
+  tried at most every 5 minutes. `at` is then the camera's own clock, no zone.
+- The last picture survives restarts and outages. `forgetStill` drops it when a
+  camera is edited or removed, since the address may be another camera's.
+
 ## SD card access (Reolink HTTP API)
 
 The full view has a **Card** button for Reolink cameras that have a **card
@@ -144,11 +161,18 @@ password is never sent to a port nobody chose.
 - Clip times are the camera's own clock, without a time zone.
 - A clip is copied to `data/card-cache/` (6 hours, 2 GB at most), then re-tagged
   for H.265 browsers or converted to 1080p H.264. Downloads are the original.
+- Playing opens the small 640x360 copy the camera keeps of each recording
+  (`findSmallCopy`), because a full clip takes about as long to copy as it
+  lasts. "Load full quality" in the player fetches the full one.
 - The schedule editor only changes motion/AI tables. `TIMING` (24/7) is never
   switched on: the owner's card is not endurance-rated.
 - Two-way talk is not built. Different hours per weekday cannot be set.
-- `npm test` runs against `test/fake-reolink.mjs`. **Not yet tried on a real
-  camera** (Dec 2026): check field names there first if something misbehaves.
+- `npm test` runs against `test/fake-reolink.mjs`. Reading the card (sign-in,
+  storage, zoom position, schedule, clip list, download) was confirmed on a real
+  camera in Dec 2026. Moving the zoom, changing the schedule and formatting
+  have not been tried on one.
+- The server reaches the camera only through a router port forward to the
+  camera's HTTPS port (443), separate from the RTSP one.
 
 ## Alert clip retention
 
@@ -331,8 +355,10 @@ too old for `node:sqlite`). Caddy terminates HTTPS and proxies to
   `scripts/droplet-pull.sh`): it downloads the new commit, syntax-checks it,
   runs `npm ci` in a fresh folder, swaps it in, restarts the service and rolls
   back if the login page doesn't answer. Log: `~/securecam-deploy/deploy.log`.
-  So: commit locally as often as you like, but only push what should go live,
-  and never commit anything private — the repo is public.
+- **Always push finished work to `main`** (the owner's decision, Dec 2026: they
+  are the only user and do not want to test locally). Do your own checks on a
+  scratch server, push, confirm the deploy, and never ask the owner to try
+  something on a local server. Never commit anything private: the repo is public.
 - Changing `scripts/droplet-pull.sh` does not update the droplet's copy; copy
   it to `~/securecam-pull.sh` by hand.
 - `scripts/droplet-setup.sh` is the one-time root part (ffmpeg, service,

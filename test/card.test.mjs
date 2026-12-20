@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { createFakeCamera, fakeClip, PASSWORD } from './fake-reolink.mjs';
+import { createFakeCamera, fakeClip, PASSWORD, smallCopy } from './fake-reolink.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'securecam-test-'));
 process.env.SECURECAM_DATA = dir;
@@ -68,6 +68,30 @@ test('downloads a clip, renewing the token, and leaves nothing behind on failure
   const missing = path.join(dir, 'missing.mp4');
   await assert.rejects(reolink.downloadRecording(cam, fakeClip('2026-12-19', 9, 0).name, missing));
   assert.equal(fs.existsSync(missing) || fs.existsSync(`${missing}.part`), false);
+});
+
+test('a copy that breaks off is started again, but not forever', async () => {
+  const clip = fakeClip('2026-12-19', 8, 0);
+  const { cam, state } = await camera({ clips: [clip], breaks: 2 });
+  const target = path.join(dir, 'broken.mp4');
+  await reolink.downloadRecording(cam, clip.name, target);
+  assert.deepEqual(fs.readFileSync(target), state.mp4);
+  fs.rmSync(target);
+  state.breaks = 99;
+  await assert.rejects(reolink.downloadRecording(cam, clip.name, target), /connection broke/);
+  assert.equal(state.breaks, 96);
+  assert.equal(fs.existsSync(target) || fs.existsSync(`${target}.part`), false);
+});
+
+test('finds the small copy of a recording by its time', async () => {
+  const clips = [fakeClip('2026-12-19', 8, 10), fakeClip('2026-12-19', 8, 11), fakeClip('2026-12-19', 9, 10)];
+  const { cam } = await camera({ clips: [...clips, smallCopy(clips[0]), smallCopy(clips[1])] });
+  const [none, second, first] = await reolink.listRecordings(cam, '2026-12-19');
+  assert.match(first.name, /RecM01_20261219_081000/);
+  assert.match(await reolink.findSmallCopy(cam, first.start, first.end), /RecS01_20261219_081000/);
+  assert.match(await reolink.findSmallCopy(cam, second.start, second.end), /RecS01_20261219_081100/);
+  assert.equal(await reolink.findSmallCopy(cam, none.start, none.end), null);
+  await assert.rejects(reolink.findSmallCopy(cam, 'yesterday', first.end), /Unknown recording/);
 });
 
 test('refuses recording names that are not recordings', () => {

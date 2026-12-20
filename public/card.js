@@ -143,16 +143,31 @@ function renderCardClips() {
   }
 }
 
-// The clip is first copied from the camera, which can take a while.
+// The clip is first copied from the camera. The small copy takes seconds; the
+// full recording takes about as long as the clip lasts, so that is on request.
+const prepareClip = (camera, clip, how) => api(`/api/cameras/${camera.id}/card/prepare`, {
+  method: 'POST',
+  body: JSON.stringify({ name: clip.name, start: clip.start, end: clip.end, hevc: PLAYS_HEVC, ...how }),
+});
+
+const CARD_CLIP_NOTE = 'Recording from the camera\'s SD card.';
+const clipFull = document.getElementById('clip-full');
+let cardClip = null; // the card recording in the player: { camera, clip }
+
+// Called by app.js when the player closes.
+function cardClipClosed() {
+  cardClip = null;
+  clipFull.classList.add('hidden');
+}
+
 async function fetchCardClip(clip, original) {
   const { camera } = card;
   const token = card.token;
-  setCardNote(`Copying ${clockOf(clip.start)} from the card…`);
+  setCardNote(original
+    ? `Copying ${clockOf(clip.start)} in full quality. This takes about as long as the clip lasts.`
+    : `Opening ${clockOf(clip.start)}…`);
   try {
-    const { url } = await cardApi('/prepare', {
-      method: 'POST',
-      body: JSON.stringify({ name: clip.name, hevc: PLAYS_HEVC, original }),
-    });
+    const { url, variant } = await prepareClip(camera, clip, original ? { original } : { small: true });
     if (token !== card.token) return;
     setCardNote('');
     const label = `${camera.name} ${clip.start.replace('T', ' ')}`;
@@ -164,10 +179,13 @@ async function fetchCardClip(clip, original) {
       return;
     }
     if (document.fullscreenElement) await document.exitFullscreen();
+    cardClip = { camera, clip };
     clipTitle.textContent = label;
     clipStill.classList.add('hidden');
     clipVideo.classList.remove('hidden');
-    clipNote.textContent = 'Recording from the camera\'s SD card.';
+    clipFull.classList.toggle('hidden', variant !== 'small');
+    clipFull.disabled = false;
+    clipNote.textContent = variant === 'small' ? `${CARD_CLIP_NOTE} Low resolution.` : CARD_CLIP_NOTE;
     clipModal.classList.remove('hidden');
     clipVideo.src = url;
     clipVideo.play()?.catch(() => {});
@@ -175,6 +193,31 @@ async function fetchCardClip(clip, original) {
     if (token === card.token) setCardNote(err.message);
   }
 }
+
+// Keeps playing the small copy until the full one is ready, then carries on
+// from the same moment.
+clipFull.addEventListener('click', async () => {
+  const opened = cardClip;
+  if (!opened) return;
+  clipFull.disabled = true;
+  clipNote.textContent = 'Loading full quality. This takes about as long as the clip lasts; you can keep watching.';
+  try {
+    const { url } = await prepareClip(opened.camera, opened.clip, {});
+    if (cardClip !== opened) return;
+    const { currentTime, paused, ended } = clipVideo;
+    clipVideo.addEventListener('loadedmetadata', () => {
+      if (cardClip === opened && !ended) clipVideo.currentTime = currentTime;
+    }, { once: true });
+    clipVideo.src = url;
+    if (!paused) clipVideo.play()?.catch(() => {});
+    clipFull.classList.add('hidden');
+    clipNote.textContent = `${CARD_CLIP_NOTE} Full quality.`;
+  } catch (err) {
+    if (cardClip !== opened) return;
+    clipFull.disabled = false;
+    clipNote.textContent = err.message;
+  }
+});
 
 function onCardClipClick(e) {
   const button = e.target.closest('[data-play], [data-save]');

@@ -18,6 +18,7 @@ import { validateCamera, publicCamera, gridUrl, hdUrl, migrateTestCameraUrls } f
 import { detection } from './detection.js';
 import { ALERT_CLIP_DIR, removeAlertClip, cleanOrphanClips } from './clips.js';
 import { registerCardRoutes } from './card.js';
+import { registerStillRoutes, forgetStill } from './stills.js';
 import { startArchiveJob, listArchives, extractArchive, archiveClipPath } from './archives.js';
 import {
   SNAPSHOT_DIR, setSetting, listObjects, getObject, renameObject, deleteObject,
@@ -284,6 +285,7 @@ app.put('/api/cameras/:id', async (req, res) => {
     cameras[idx] = cam;
     saveCameras(cameras);
     setCameraPlacement(cam.id, placement);
+    forgetStill(cam.id); // it may now be pointed at another camera
     if (cam.enabled) streams.startCamera(cam); else streams.stopCamera(cam.id);
     res.json(viewCamera(cam));
   } catch (err) {
@@ -309,6 +311,7 @@ app.delete('/api/cameras/:id', (req, res) => {
   streams.stopCamera(req.params.id);
   saveCameras(next);
   deleteCameraPlacement(req.params.id);
+  forgetStill(req.params.id);
   res.json({ ok: true });
 });
 
@@ -336,6 +339,9 @@ app.post('/api/cameras/:id/hd', async (req, res) => {
 
 // ---------- SD card and camera controls ----------
 registerCardRoutes(app, findCamera);
+
+// ---------- small pictures beside the main feed ----------
+registerStillRoutes(app, findCamera, getCameras().map((c) => c.id));
 
 // ---------- zones ----------
 app.get('/api/cameras/:id/zones', (req, res) => {
