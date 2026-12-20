@@ -217,173 +217,157 @@ body.admin-picking #alerts { display: none !important; }
 .floorplan-board:not(.editing) .plan-camera-position,
 .floorplan-board:not(.editing) .plan-camera-rotate,
 .floorplan-board:not(.editing) .plan-room-close { display: none; }
-.floorplan-board:not(.editing) .floorplan-building { cursor: default; touch-action: auto; }
-.floorplan-board:not(.editing) .plan-room { cursor: default; touch-action: auto; box-shadow: none; }
 .floorplan-board:not(.editing) .plan-room-name,
 .floorplan-board:not(.editing) .floorplan-building-name { pointer-events: none; cursor: default; }
 
+/* The board is a 3D model (plan3d.js) on a canvas. The names and buttons are
+   ordinary elements in .plan3d-labels; the script moves each one over its place
+   in the model with a transform. */
 .floorplan-board {
-  --plan-ink: #1f2937;
-  --plan-paper: #f8fafc;
-  --plan-muted: #64748b;
-  position: relative; min-height: 700px; margin-top: 16px;
-  padding: 16px; border: 1px solid var(--border); border-radius: 12px;
-  background-color: #2f7d32;
-  background-image: linear-gradient(rgba(6, 45, 12, .28), rgba(6, 45, 12, .28)), url('/grass-texture.jpg');
-  background-size: cover; background-position: center;
-  overflow: hidden;
+  --tag-bg: rgba(15, 23, 42, .86);
+  --tag-line: rgba(255, 255, 255, .22);
+  position: relative; height: clamp(420px, 54vw, 720px); margin-top: 16px;
+  border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, #2c3a4d, #0e1116 75%);
+  user-select: none; -webkit-user-select: none;
 }
-.plan-outside-add {
-  position: absolute; left: 14px; bottom: 14px; z-index: 3;
-  padding: 6px 10px; border: 2px solid var(--plan-ink); border-radius: 5px;
-  background: rgba(255, 255, 255, .96); color: var(--plan-ink);
-  font-size: 12px; font-weight: 700; cursor: pointer;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, .25);
+.plan3d-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  /* One finger scrolls the page as usual; sideways it turns the model. */
+  touch-action: pan-y; cursor: grab;
 }
-.floorplan-outside-label {
-  position: absolute; left: 14px; top: 14px; z-index: 3;
-  padding: 2px 8px; background: var(--plan-paper);
-  border: 1px solid var(--plan-ink); border-radius: 3px;
-  font-weight: 700; font-size: 13px; line-height: 1.25;
-  color: var(--plan-ink); pointer-events: none;
+.plan3d-canvas.dragging { cursor: grabbing; }
+.plan3d-canvas[data-over="camera"] { cursor: pointer; }
+.floorplan-board.editing .plan3d-canvas { touch-action: none; }
+.floorplan-board.editing .plan3d-canvas[data-over="part"] { cursor: move; }
+.plan3d-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.plan3d-labels > * { position: absolute; left: 0; top: 0; margin: 0; pointer-events: auto; will-change: transform; }
+.plan3d-labels > .off { visibility: hidden; pointer-events: none; }
+.plan3d-leaders { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.plan3d-leaders line { stroke: rgba(15, 23, 42, .75); stroke-width: 3.5; stroke-linecap: round; }
+.plan3d-leaders line + line { stroke: #fff; stroke-width: 1.5; }
+.plan3d-leaders .active line + line { stroke: #93c5fd; }
+.plan3d-leaders .off { visibility: hidden; }
+.floorplan-board button { font-size: 12px; line-height: 1.25; color: #fff; }
+.floorplan-board.no-3d .plan3d-labels, .floorplan-board.no-3d .plan3d-hud,
+.floorplan-board.no-3d .plan3d-leaders,
+.floorplan-board.no-3d .plan-outside-add { display: none; }
+.plan3d-fallback {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  margin: 0; padding: 24px; color: var(--muted); text-align: center;
 }
-.plan-outside-add:hover { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
-.floorplan-outside-markers { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
-.floorplan-outside-markers .plan-camera { pointer-events: auto; }
-.floorplan-building {
-  position: absolute;
-  left: calc(var(--x, 12) * 1%); top: calc(var(--y, 14) * 1%);
-  width: calc(var(--w, 80) * 1%); height: calc(var(--h, 75) * 1%);
-  min-width: 420px; min-height: 360px;
-  border: 3px solid var(--plan-ink); border-radius: 4px;
-  background: rgba(255, 255, 255, .93);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, .28);
-  cursor: grab; touch-action: none; user-select: none;
+
+/* View buttons (top right) and the outside-camera button (bottom left) stay
+   put while the model turns. */
+.plan3d-hud { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
+.plan3d-hud button, .plan-outside-add {
+  min-height: 34px; padding: 6px 12px; border: 1px solid var(--tag-line); border-radius: 8px;
+  background: var(--tag-bg); font-weight: 600; cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
 }
-.floorplan-building.dragging { cursor: grabbing; }
+.plan3d-hud button.square { width: 34px; padding: 0; font-size: 17px; }
+.plan3d-hud button:hover, .plan-outside-add:hover { border-color: var(--accent); background: #1e3a8a; }
+.plan-outside-add { position: absolute; left: 10px; bottom: 10px; }
+.plan-outside-add:disabled { opacity: .5; cursor: default; }
+
 .floorplan-building-name {
-  position: absolute; top: 10px; left: 12px; z-index: 3;
-  padding: 2px 8px; background: var(--plan-paper);
-  border: 1px solid var(--plan-ink); border-radius: 3px;
-  font-weight: 700; font-size: 13px; color: var(--plan-ink);
+  padding: 4px 12px; border: 1px solid var(--tag-line); border-radius: 999px;
+  background: var(--tag-bg); font-size: 13px !important; font-weight: 700; white-space: nowrap;
+  max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
 }
-.floorplan-building-name:hover { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
-.floorplan-building-resize {
-  position: absolute; right: -12px; bottom: -12px; z-index: 5;
-  display: grid; place-items: center; width: 24px; height: 24px; padding: 2px;
-  border: 1px solid var(--plan-ink); border-radius: 4px;
-  background: rgba(255, 255, 255, .96); color: var(--plan-ink);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, .2);
+.plan-room { display: flex; align-items: center; gap: 3px; }
+.plan-room-name {
+  max-width: 140px; height: 24px; padding: 0 9px; border: 1px solid var(--tag-line); border-radius: 6px;
+  background: var(--tag-bg); font-weight: 700; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.plan-room-close {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 1px solid var(--tag-line); border-radius: 6px; background: var(--tag-bg); font-size: 11px;
+}
+.plan-room-close:hover { background: #991b1b; border-color: #f87171; }
+/* "+" and a camera: add a camera to this room. */
+.plan-add-cam {
+  display: grid; place-items: center; height: 24px; padding: 0 6px;
+  border: 1px solid rgba(15, 23, 42, .45); border-radius: 6px;
+  background: rgba(255, 255, 255, .94); color: #0f172a !important;
+}
+.plan-add-cam svg {
+  width: 28px; height: 15px; fill: none; stroke: currentColor;
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.plan-add-cam:hover { background: #dbeafe; border-color: #2563eb; color: #1d4ed8 !important; }
+.floorplan-board.editing .plan-room-name:hover,
+.floorplan-board.editing .floorplan-building-name:hover { border-color: var(--accent); background: #1e3a8a; }
+.plan-resize, .floorplan-building-resize {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 1px solid #1f2937; border-radius: 6px; background: rgba(255, 255, 255, .95); color: #1f2937;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
   cursor: nwse-resize; touch-action: none; outline-offset: 2px;
 }
-.floorplan-building-resize:hover { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+.plan-resize:hover, .floorplan-building-resize:hover { background: #dbeafe; border-color: #2563eb; color: #1d4ed8; }
+.floorplan-building-resize { width: 28px; height: 28px; }
 .resize-icon {
   width: 14px; height: 14px; fill: none; stroke: currentColor;
   stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
   transform: scaleX(-1);
 }
-.floorplan-rooms { position: absolute; inset: 0; }
 .floorplan-empty {
-  position: absolute; inset: 0; display: grid; place-items: center;
-  margin: 0; padding: 24px; color: var(--plan-muted); text-align: center;
+  width: min(240px, 60%); padding: 8px 12px; border-radius: 8px;
+  background: var(--tag-bg); color: #e2e8f0; font-size: 12px; text-align: center;
+  pointer-events: none !important;
 }
-.plan-room {
-  position: absolute;
-  left: calc(var(--x, 6) * 1%); top: calc(var(--y, 12) * 1%);
-  width: calc(var(--w, 28) * 1%); height: calc(var(--h, 24) * 1%);
-  display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
-  padding: 8px; border: 2px solid var(--plan-ink); border-radius: 3px;
-  background: rgba(255, 255, 255, .94); color: var(--plan-ink);
-  box-shadow: 0 2px 6px rgba(15, 23, 42, .12);
-  cursor: grab; touch-action: none; user-select: none;
-  transition: box-shadow .15s, border-color .15s;
-}
-.plan-room:hover { box-shadow: 0 4px 12px rgba(15, 23, 42, .2); }
-.plan-room.dragging { cursor: grabbing; z-index: 4; border-color: #2563eb; box-shadow: 0 8px 20px rgba(37, 99, 235, .35); }
-.plan-room.resizing { z-index: 4; border-color: #2563eb; box-shadow: 0 8px 20px rgba(37, 99, 235, .35); }
-.plan-room-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-width: 0; }
-.plan-room-name {
-  min-width: 0; max-width: 100%; padding: 2px 8px;
-  background: var(--plan-paper); border: 1px solid var(--plan-ink); border-radius: 3px;
-  font-weight: 700; font-size: 13px; line-height: 1.25; text-align: left;
-  color: var(--plan-ink); overflow-wrap: anywhere; cursor: pointer;
-}
-.plan-room-name:hover { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
-.plan-room-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.plan-room-close {
-  display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
-  border: 1px solid var(--plan-ink); border-radius: 4px; background: #fff;
-  color: var(--plan-ink); font-size: 12px; line-height: 1; cursor: pointer;
-}
-.plan-room-close:hover { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
-.plan-add-cam {
-  align-self: flex-start; padding: 4px 8px; border: 1px solid var(--plan-ink);
-  border-radius: 5px; background: #fff; color: var(--plan-ink);
-  font-size: 12px; font-weight: 600; cursor: pointer;
-}
-.plan-add-cam:hover { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
-.plan-resize {
-  position: absolute; right: 6px; bottom: 6px;
-  display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
-  border: 1px solid var(--plan-ink); border-radius: 4px;
-  background: rgba(255, 255, 255, .96); color: var(--plan-ink);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, .18);
-  cursor: nwse-resize; touch-action: none; outline-offset: 2px;
-}
-.plan-resize:hover { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
-.plan-camera {
-  position: absolute;
-  left: calc(var(--cx, 50) * 1%); top: calc(var(--cy, 50) * 1%);
-  width: 78px; transform: translate(-50%, -50%);
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-  cursor: pointer; user-select: none; z-index: 2;
-}
-.plan-camera-icon {
-  display: grid; place-items: center; width: 34px; height: 34px;
-  border: 2px solid var(--plan-ink); border-radius: 50%; background: #fff;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, .2); overflow: hidden;
-}
-.plan-camera-icon img {
-  width: 26px; height: 26px; object-fit: contain;
-  /* The artwork points east; stored rotation 0 should face north. */
-  transform: rotate(calc(var(--rot, 0deg) - 90deg));
-}
-.plan-camera.active .plan-camera-icon {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, .35), 0 2px 5px rgba(0, 0, 0, .2);
-}
-.plan-camera-rotate, .plan-camera-position {
-  position: absolute; top: -4px; z-index: 1;
-  display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
-  border: 1px solid var(--plan-ink); border-radius: 50%; background: #fff;
-  color: var(--plan-ink); font-size: 13px; line-height: 1; cursor: pointer;
-}
-.plan-camera-rotate { right: 10px; }
-.plan-camera-position { left: 10px; }
-.plan-camera-rotate:hover, .plan-camera-position:hover {
-  background: #eff6ff; border-color: #2563eb; color: #1d4ed8;
-}
+
+.plan-camera { display: flex; align-items: center; gap: 3px; cursor: pointer; border-radius: 999px; }
+.plan-camera:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .plan-camera-name {
-  max-width: 100%; padding: 1px 4px; border: 1px solid var(--plan-ink); border-radius: 3px;
-  background: rgba(255, 255, 255, .95); color: var(--plan-ink);
-  font-size: 10px; font-weight: 700; line-height: 1.2; text-align: center;
-  overflow-wrap: anywhere;
+  display: flex; align-items: center; gap: 5px; max-width: 150px; padding: 2px 8px 2px 6px;
+  border: 1px solid var(--tag-line); border-radius: 999px; background: var(--tag-bg);
+  color: #fff; font-size: 11px; font-weight: 600; line-height: 1.3; white-space: nowrap;
+}
+.plan-camera-text { overflow: hidden; text-overflow: ellipsis; }
+.plan-camera-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #6b7280; }
+.plan-camera[data-state="live"] .plan-camera-dot { background: var(--live); }
+.plan-camera[data-state="starting"] .plan-camera-dot { background: var(--warn); }
+.plan-camera[data-state="error"] .plan-camera-dot { background: var(--danger); }
+.plan-camera.hover .plan-camera-name { border-color: #fff; }
+.plan-camera.active .plan-camera-name { background: var(--accent); border-color: #bfdbfe; }
+.plan-camera-rotate, .plan-camera-position {
+  display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
+  border: 1px solid #1f2937; border-radius: 50%; background: rgba(255, 255, 255, .95);
+  color: #1f2937 !important; font-size: 13px !important; line-height: 1;
+}
+.plan-camera-rotate:hover, .plan-camera-position:hover { background: #dbeafe; border-color: #2563eb; color: #1d4ed8 !important; }
+
+/* Fingers need bigger targets than a mouse. */
+@media (pointer: coarse) {
+  .plan-room-name, .plan-add-cam { height: 30px; }
+  .plan-room-close { width: 30px; height: 30px; }
+  .plan-camera-rotate, .plan-camera-position { width: 28px; height: 28px; }
+  .plan-camera-name { padding-top: 5px; padding-bottom: 5px; }
+  .plan-resize { width: 30px; height: 30px; }
+  .floorplan-building-resize { width: 34px; height: 34px; }
+  .plan3d-hud button, .plan-outside-add { min-height: 38px; }
+  .plan3d-hud button.square { width: 38px; }
 }
 @media (max-width: 800px) {
   .floorplan-controls { width: 100%; }
   .floorplan-controls select { flex: 1; }
-  .floorplan-board { min-height: 620px; }
-  .floorplan-building { min-width: 320px; min-height: 300px; }
-  .floorplan-outside-label { left: 10px; top: 10px; }
-  .plan-outside-add { left: 10px; bottom: 10px; padding: 4px 6px; font-size: 11px; }
-  .plan-room { padding: 6px; }
-  .plan-add-cam { font-size: 11px; padding: 3px 6px; }
-  .plan-room-close { width: 18px; height: 18px; font-size: 11px; }
-  .plan-resize { width: 18px; height: 18px; }
-  .resize-icon { width: 12px; height: 12px; }
-  .plan-camera { width: 68px; }
-  .plan-camera-icon { width: 30px; height: 30px; }
-  .plan-camera-icon img { width: 22px; height: 22px; }
+}
+/* A narrow board (a phone): smaller names, so they hide less of the model.
+   The buttons keep a size a finger can hit. */
+.floorplan-board.compact .plan-camera-name { max-width: 104px; font-size: 10px; padding-left: 5px; padding-right: 6px; }
+.floorplan-board.compact .plan-room-name { max-width: 100px; padding-left: 7px; padding-right: 7px; font-size: 11px; }
+.floorplan-board.compact .plan-add-cam { padding: 0 4px; }
+.floorplan-board.compact .plan-add-cam svg { width: 24px; }
+.floorplan-board.compact .floorplan-building-name { max-width: 160px; padding: 3px 9px; font-size: 12px !important; }
+.floorplan-board.crowded .plan-camera:not(.active) .plan-camera-text { display: none; }
+.floorplan-board.crowded .plan-camera:not(.active) .plan-camera-name { padding: 6px; }
+.floorplan-board.crowded .plan-camera:not(.active) .plan-camera-dot { width: 9px; height: 9px; }
+/* A phone held upright: a taller board, and the model is turned to fill it. */
+@media (max-width: 700px) and (orientation: portrait) {
+  .floorplan-board { height: min(130vw, 76vh); }
 }
 
 .tile {

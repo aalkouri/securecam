@@ -286,10 +286,11 @@ if (!db.prepare('PRAGMA table_info(buildings)').all().some((col) => col.name ===
 }
 db.exec('UPDATE alerts SET last_seen_at = created_at WHERE last_seen_at IS NULL');
 
-// Rooms stay below the building title and never get too small to hold their
-// controls. The browser enforces an even stricter minimum based on its own
-// font sizes; these are the database's hard limits.
-const ROOM_LIMITS = { minY: 10, minW: 14, minH: 18 };
+// Rooms never get too small to hold their cameras. The browser enforces its own
+// minimum as well (public/plan-rules.js); these are the database's hard limits.
+// A room may sit against any wall: the 3D layout shows the building's name
+// above the wall, so no strip is kept free for it any more (minY was 10).
+const ROOM_LIMITS = { minY: 0, minW: 14, minH: 18 };
 // The building outline can move and resize inside the grass board. These are
 // hard server limits; the browser applies stricter pixel limits based on the
 // actual board and its controls.
@@ -355,7 +356,7 @@ function normalizeRoomLayout(layout = {}) {
   return { x, y, w, h };
 }
 
-// Bring older layouts into the reserved-title and minimum-size rules too.
+// Bring older layouts into the minimum-size rules too.
 db.exec('BEGIN IMMEDIATE');
 try {
   const update = db.prepare('UPDATE rooms SET x = ?, y = ?, w = ?, h = ? WHERE id = ?');
@@ -464,7 +465,7 @@ function freeRoomSlot(existing) {
     || room.x + room.w + gap <= slot.x
     || slot.y + slot.h + gap <= room.y
     || room.y + room.h + gap <= slot.y);
-  const top = ROOM_LIMITS.minY + 6; // below the building's title
+  const top = 6;
   for (const [w, h] of [[44, 30], [28, 24], [20, 20], [ROOM_LIMITS.minW, ROOM_LIMITS.minH]]) {
     for (let y = top; y + h <= 96; y += 2) {
       for (let x = 4; x + w <= 96; x += 2) {
@@ -648,12 +649,13 @@ function defaultMarker(placement) {
     const mix = (a, b, f) => a + (b - a) * f;
     const alongX = [0.25, 0.5, 0.75].map((f) => mix(left, right, f));
     const alongY = [0.25, 0.5, 0.75].map((f) => mix(top, bottom, f));
+    // Each one looks away from the building (0 is up the plan, 90 to the right).
     const spots = [
-      { x: alongX[1], y: topY }, { x: alongX[2], y: topY },
-      { x: rightX, y: alongY[0] }, { x: rightX, y: alongY[1] }, { x: rightX, y: alongY[2] },
-      { x: alongX[2], y: bottomY }, { x: alongX[1], y: bottomY }, { x: alongX[0], y: bottomY },
-      { x: leftX, y: alongY[2] }, { x: leftX, y: alongY[1] }, { x: leftX, y: alongY[0] },
-      { x: alongX[0], y: topY },
+      { x: alongX[1], y: topY, rotation: 0 }, { x: alongX[2], y: topY, rotation: 0 },
+      { x: rightX, y: alongY[0], rotation: 90 }, { x: rightX, y: alongY[1], rotation: 90 }, { x: rightX, y: alongY[2], rotation: 90 },
+      { x: alongX[2], y: bottomY, rotation: 180 }, { x: alongX[1], y: bottomY, rotation: 180 }, { x: alongX[0], y: bottomY, rotation: 180 },
+      { x: leftX, y: alongY[2], rotation: 270 }, { x: leftX, y: alongY[1], rotation: 270 }, { x: leftX, y: alongY[0], rotation: 270 },
+      { x: alongX[0], y: topY, rotation: 0 },
     ];
     const existing = db.prepare('SELECT camera_x AS x, camera_y AS y FROM camera_placements WHERE building_id = ? AND outside = 1')
       .all(placement.buildingId);
@@ -666,16 +668,22 @@ function defaultMarker(placement) {
         const nearest = Math.min(...existing.map((m) => Math.hypot(m.x - spot.x, m.y - spot.y)));
         if (nearest > bestScore) { bestScore = nearest; best = spot; }
       }
-      return { x: best.x, y: best.y };
+      return best;
     }
-    return { x: candidates[0].x, y: candidates[0].y };
+    return candidates[0];
   }
   const siblings = db.prepare('SELECT room_id AS roomId, outside FROM camera_placements WHERE building_id = ?')
     .all(placement.buildingId)
     .filter((r) => !r.outside && ((r.roomId ?? null) === (placement.roomId ?? null))).length;
-  // Start in the middle band of the room: the top is taken by the room's name
-  // and ✕, the bottom by its "+ camera" button and resize corner.
-  return { x: 20 + (siblings % 3) * 30, y: 55 + (Math.floor(siblings / 3) % 2) * 20 };
+  // Start against a wall, looking into the room, as a real camera would hang:
+  // along the top wall first, then the sides, then the bottom wall. (0 and 100
+  // are the walls themselves; the layout keeps the camera just inside them.)
+  const walls = [
+    { x: 50, y: 0, rotation: 180 }, { x: 25, y: 0, rotation: 180 }, { x: 75, y: 0, rotation: 180 },
+    { x: 100, y: 50, rotation: 270 }, { x: 0, y: 50, rotation: 90 },
+    { x: 50, y: 100, rotation: 0 }, { x: 25, y: 100, rotation: 0 }, { x: 75, y: 100, rotation: 0 },
+  ];
+  return walls[siblings % walls.length];
 }
 
 export function setCameraPlacement(cameraId, placement) {

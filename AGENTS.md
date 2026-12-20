@@ -36,6 +36,7 @@ h264 even when the stream is H.265). RTSP must be enabled in the Reolink app.
 | `server/database.js` | SQLite (`node:sqlite`) objects, sightings, alerts, detection settings |
 | `server/detector.js` | ONNX detection (YOLOv8n) + 512-d vehicle re-ID (YOLO26n-ReID) |
 | `server/detection.js` | Periodic frame capture, detection loop, alert creation |
+| `public/plan3d.js`, `public/plan-rules.js` | The 3D building layout (three.js) and its geometry rules |
 | `public/` | `index.html` + `app.js` (dashboard), `detections.html` + `detections.js`, `login.html`/`setup.html`/`signup.html`/`forgot.html`/`reset.html` + `login.js` + `auth.css`, `style.css` |
 
 ## Public home page
@@ -222,19 +223,59 @@ where the owner names objects and browses sightings. Embeddings are only stored
 server-side — API responses never include them. Model files are downloaded once
 from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
 
-## Building layout lock and phone top bar
+## Building layout (3D, three.js)
 
-- The building layout (floor plan) **always opens locked**: `planEditing` in
-  `public/app.js` starts false on every page load. Locked, it is a picture:
-  clicking a camera (to view it), "+ camera", "+ Outside Camera" and the
-  building's corner resize handle work. The **Edit** button above the board
-  (`setPlanEditing`) shows the resize icons, the cameras' move/rotate circles,
-  the room ✕ and "+ Room", and enables dragging and renaming. Every other
-  handler that changes the layout starts with `if (!planEditing) return;` and
-  the controls are hidden by `.floorplan-board:not(.editing)` rules. A new
-  layout control needs both. The building corner handle is deliberately outside
-  that rule: the owner expects to be able to resize the building without first
-  pressing Edit.
+The building layout is a three.js scene (the owner asked for it to look 3D and
+"really good", and it must stay smooth on a phone).
+
+- `public/plan-rules.js` is the geometry and the no-overlap rule, with no DOM
+  and no three.js, so `test/plan-rules.test.mjs` can test it.
+  `public/plan3d.js` is the scene (an ES module). `public/app.js` stays a
+  classic script: it owns the data, the dialogs and the saves, hands them over
+  as `window.planHost`, and calls `window.planView.refresh()` when anything
+  may have changed.
+- three.js is served from `node_modules/three/build` at `/vendor/three` (no
+  CDN). **Import only `/vendor/three/three.module.js`:** the CSP allows no
+  import map, so the `examples/jsm` add-ons (OrbitControls etc.) cannot load.
+  The orbit, pan, pinch and zoom code in `plan3d.js` is our own.
+- Positions are "plan units": the lawn is 160x100, a building's layout is % of
+  the lawn, a room's is % of the building's inside, a camera's marker is % of
+  its room (of the lawn when outside), rotation in 45° steps, 0 = north.
+  The saved data and the API are the same as before the 3D version.
+- Names and buttons are ordinary HTML over the canvas (`#plan3d-labels`),
+  moved each drawn frame with `el.style.transform`. `placeTags()` keeps them
+  off each other, off the cameras and off the corner buttons, inside the
+  board, and draws a line from a camera's name to its camera when the name had
+  to move away.
+- **Phone budget, keep it:** Lambert materials, low-poly shapes, instanced
+  trees, small canvas textures made in code, pixel ratio capped, one shadow map
+  redrawn only when the layout changes, and a frame is drawn only when
+  something changed (`invalidate()`), never in a loop. `public/grass-texture.jpg`
+  (9.8 MB) and `camera-marker.png` are from the old flat plan and unused.
+- Controls: drag turns the view, right-drag or Shift-drag slides it, the
+  buttons or Ctrl+wheel zoom (a plain wheel scrolls the page). Touch: one
+  finger turns, two pinch and slide. Locked, the canvas is `touch-action:
+  pan-y` so a finger can still scroll the page past it; while editing it is
+  `none` so a drag moves things.
+- A board under 520px wide gets `.compact` (smaller names) and, with more than
+  three cameras, `.crowded`: only the camera being shown keeps its name, the
+  others are a status dot. An upright board is viewed along the lawn's long
+  side and from higher up so the model fills it.
+- Without WebGL the board shows a message (`#plan3d-fallback`); there is no
+  flat fallback.
+
+### Lock and phone top bar
+
+- The layout **always opens locked**: `planEditing` in `public/app.js` starts
+  false on every page load. Locked, it is a picture: clicking a camera (to
+  view it), "+ camera", "+ Outside Camera" and the building's corner resize
+  handle work. The **Edit** button above the board (`setPlanEditing`) shows the
+  resize handles, the cameras' move/rotate circles, the room ✕ and "+ Room",
+  and enables dragging and renaming. Every handler in `plan3d.js` that changes
+  the layout starts with `if (!editing) return;` and the controls are hidden
+  by `.floorplan-board:not(.editing)` rules. A new layout control needs both.
+  The building corner handle is deliberately outside that rule: the owner
+  expects to be able to resize the building without first pressing Edit.
 - **Nothing in the top bar may be wider than the screen.** A phone browser
   zooms the whole page out to fit its widest element and keeps that zoom after
   rotation (the bar was 1034px wide on a 440px iPhone, so everything below it
@@ -242,24 +283,33 @@ from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
   a three-line grid (`header` rules in `style.css`). A new top-bar button
   needs a `grid-area` there.
 
-## Building layout: no overlaps, adding buildings
+### No overlaps, adding buildings
 
-- **Nothing on the plan may overlap** (the owner's rule): cameras, their
-  names, room titles and buttons, rooms, the building title, the outside
-  area. `planOverlaps()` in `public/app.js` measures every such problem and
-  `planChangeFits(el, apply)` keeps a move or resize only if it creates no new
-  overlap and makes no existing one worse. Every drag, resize and arrow-key
-  handler goes through it (`roomFitsCameras`, `buildingFitsContents`). An
-  overlap that already exists never traps the user: moving apart is allowed.
+- **Nothing on the plan may overlap** (the owner's rule). For the things with
+  a place in the model (rooms, cameras, an outside camera and the building),
+  `planProblems(model)` in `plan-rules.js` lists every overlap and
+  `changeFits(before, after)` allows a change only if it creates no new one
+  and makes no existing one worse. Every drag, resize, button and arrow-key
+  handler goes through `tryChange()` in `plan3d.js`. An overlap that already
+  exists never traps the user: moving apart is allowed. Names and buttons are
+  kept apart on screen by `placeTags()` instead.
+- A camera is always drawn inside its room (`cameraPoint` clamps it), so a
+  room that shrinks slides its wall cameras in with it.
 - **Never write `el.setAttribute('style', ...)` or build HTML with
-  `style="..."`.** The CSP (`style-src 'self'`) silently ignores it. That is
-  how refused moves used to stay on screen and get things overlapping. Use
+  `style="..."`.** The CSP (`style-src 'self'`) silently ignores it. Use
   `el.style.setProperty(...)` / `el.style.x = ...`, which the CSP allows.
 - Only an accepted position is kept in the drag state, so a refused one can
-  never be saved on pointer-up.
+  never be saved on pointer-up. Saves are optimistic: `app.js` changes its own
+  data first, and reloads everything if the server refuses.
 - New rooms go to the first free spot (`freeRoomSlot` in `server/database.js`),
-  never on top of an existing room. New cameras start in the middle band of
-  their room, clear of the title and buttons.
+  never on top of an existing room, and may now touch the building's back
+  wall (`ROOM_LIMITS.minY` is 0). New cameras start on a wall of their room
+  facing in (`defaultMarker`); outside ones face away from the building.
+- In Edit mode a camera can be dragged anywhere in its room, stepped through
+  twelve wall positions with its arrow button (the arrow shows which way it
+  will go on screen), and turned 45° with ↻. Keys on a focused camera: Enter
+  shows it, P steps, R turns. Arrow keys on a room name, a resize handle or
+  the building name move or resize it the way it looks on screen.
 - The Building list ends with **"+ Add New..."** (`PLAN_ADD_BUILDING`): it
   asks for a name, creates the building and switches to it (empty, centred on
   the grass by the server's default layout). It works while the layout is
@@ -318,6 +368,10 @@ and another port:
 ```powershell
 $env:SECURECAM_DATA = "$env:TEMP\securecam-test"; $env:PORT = "8099"; $env:HOST = "127.0.0.1"; node server/index.js
 ```
+
+The `securecam-test` entry in `.claude/launch.json` does the same on port 8097
+(data in `%TEMP%\securecam-3d`), with `MAIL_LOG=1` so the first-run setup's
+confirmation link is printed in the log instead of being refused.
 
 **Always start and restart the real server with `npm run restart`.** Do not
 kill only the process listening on the port: its `node --watch` parent survives

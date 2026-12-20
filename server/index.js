@@ -83,6 +83,9 @@ app.use((req, res, next) => {
 app.use(requireAuth);
 
 app.use('/vendor/hls.js', express.static(path.join(ROOT, 'node_modules/hls.js/dist')));
+// Three.js draws the 3D building layout (public/plan3d.js). It is two large
+// files that only change when the package is updated, so browsers may keep them.
+app.use('/vendor/three', express.static(path.join(ROOT, 'node_modules/three/build'), { maxAge: '7d' }));
 // Each fetch marks the stream as watched so idle HD streams can be stopped.
 // Stream folders are named <cameraId>_<variant>; only the camera's owner gets in.
 app.use('/streams', (req, res, next) => {

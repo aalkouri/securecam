@@ -78,19 +78,9 @@ const adminPicker = document.getElementById('admin-picker');
 const adminPickerSelect = document.getElementById('admin-picker-select');
 let accountState = null;
 
-// Floor-plan editor state.
+// Building-layout state. The 3D model itself is drawn by plan3d.js.
 const planSelect = document.getElementById('floorplan-building');
-const planBoard = document.getElementById('floorplan-board');
-const planOutline = document.getElementById('floorplan-outline');
-const planOutlineName = document.getElementById('floorplan-outline-name');
-const planOutlineResize = document.getElementById('floorplan-building-resize');
-const planRoomsEl = document.getElementById('floorplan-rooms');
 const planOutsideAdd = document.getElementById('floorplan-add-outside');
-const planOutsideLabel = document.getElementById('floorplan-outside-label');
-const planOutsideMarkers = document.getElementById('floorplan-outside-markers');
-const planEmpty = document.getElementById('floorplan-empty');
-const roomTpl = document.getElementById('room-template');
-const cameraMarkerTpl = document.getElementById('camera-marker-template');
 const roomDialog = document.getElementById('room-dialog');
 const roomForm = document.getElementById('room-form');
 const roomError = document.getElementById('room-error');
@@ -104,11 +94,6 @@ const noticeText = document.getElementById('notice-text');
 const noticeCancel = document.getElementById('notice-cancel');
 const noticeOk = document.getElementById('notice-ok');
 let cameraCounts = new Map();
-let activeRoomDrag = null;
-let activeRoomResize = null;
-let activeBuildingDrag = null;
-let activeBuildingResize = null;
-const planCameraEls = new Map(); // camera id -> floor-plan marker
 let renameTarget = null;
 let noticeResolver = null;
 
@@ -711,14 +696,23 @@ field('cam-building').addEventListener('change', () => {
 });
 field('cam-room').addEventListener('change', updatePlacementFields);
 
-// ---------- interactive building floor plan ----------
-// The layout always opens locked. While locked nothing can be moved, renamed or
-// deleted, and only rooms can be resized by Edit: viewing a camera, "+ camera"
-// and the building's corner resize handle work. The Edit button above the board
-// unlocks the rest until it is pressed again or the page is reloaded.
+// ---------- building layout ----------
+// The layout is a 3D model drawn by plan3d.js (Three.js). This file keeps the
+// data, the dialogs and the saving, and hands them to the model as `planHost`
+// (further down).
+//
+// The layout always opens locked. While locked nothing can be moved, renamed
+// or deleted: viewing a camera, "+ camera", "+ Outside Camera" and the
+// building's corner handle work. The Edit button above the board unlocks the
+// rest until it is pressed again or the page is reloaded.
 const planSection = document.getElementById('floorplan');
+const planBoard = document.getElementById('floorplan-board');
 const planEditButton = document.getElementById('floorplan-edit');
 let planEditing = false;
+
+// Tell the 3D model that something it shows may have changed. It redraws only
+// if something really did, so this is safe to call often.
+const redrawPlan = () => window.planView?.refresh();
 
 function setPlanEditing(on) {
   planEditing = Boolean(on);
@@ -729,130 +723,12 @@ function setPlanEditing(on) {
   planEditButton.title = planEditing ? 'Lock the layout again' : 'Move, resize, rename or delete rooms and cameras';
   document.getElementById('floorplan-hint-locked').classList.toggle('hidden', planEditing);
   document.getElementById('floorplan-hint-editing').classList.toggle('hidden', !planEditing);
-  // Rooms and the building take keyboard focus (arrow keys move them) only
-  // while they can be edited. The building's resize handle always works, so it
-  // stays reachable even when the layout is locked.
-  planOutlineResize.tabIndex = 0;
-  for (const el of [planOutline, ...planBoard.querySelectorAll('.plan-room, .plan-resize')]) {
-    if (planEditing) el.tabIndex = 0; else el.removeAttribute('tabindex');
-  }
-  for (const el of planBoard.querySelectorAll('.plan-room-name, .floorplan-building-name')) {
-    el.tabIndex = planEditing ? 0 : -1;
-  }
+  redrawPlan();
 }
 planEditButton.addEventListener('click', () => setPlanEditing(!planEditing));
 
-const PLAN_TITLE_CUSHION_PX = 16;
-let measuredMinRoomPixels = null;
-let planResizeTimer = null;
-
-const planPercent = (value, min, max) => {
-  const n = Number(value);
-  return Number(Math.min(max, Math.max(min, Number.isFinite(n) ? n : min)).toFixed(2));
-};
-
 function currentPlanBuilding() {
   return buildings.find((building) => building.id === planSelect.value) || null;
-}
-
-// Measure the smallest room that still keeps the + camera button inside it.
-function minRoomPixels() {
-  if (measuredMinRoomPixels) return measuredMinRoomPixels;
-  const sample = roomTpl.content.firstElementChild.cloneNode(true);
-  sample.style.cssText = 'position:absolute;left:-10000px;top:0;width:320px;height:auto;visibility:hidden;pointer-events:none;';
-  document.body.appendChild(sample);
-  const box = sample.getBoundingClientRect();
-  const add = sample.querySelector('.plan-add-cam').getBoundingClientRect();
-  const close = sample.querySelector('.plan-room-close').getBoundingClientRect();
-  // Width: room for the + camera button, and for a short title beside the ✕.
-  // (The ✕ sits at the right edge of whatever width the sample is given, so
-  // its position must not be used: that made every room at least as wide as
-  // the 320px sample and pushed rooms into each other on small screens.)
-  // The ✕ is hidden while the layout is locked, so its size is a constant.
-  const closeWidth = close.width || 22;
-  measuredMinRoomPixels = {
-    w: Math.max(120, Math.ceil(add.width + 24), Math.ceil(closeWidth + 84)),
-    h: Math.max(88, Math.ceil(add.bottom - box.top + 16)),
-  };
-  sample.remove();
-  return measuredMinRoomPixels;
-}
-
-// Rooms cannot enter the strip reserved for the building name, and cannot get
-// smaller than the measured contents. Everything is stored as percentages.
-function planLimits() {
-  const bounds = planRoomsEl.getBoundingClientRect();
-  const title = planOutlineName.getBoundingClientRect();
-  const width = bounds.width || 1000;
-  const height = bounds.height || 560;
-  const titleBottom = title.height ? title.bottom - bounds.top : 32;
-  const min = minRoomPixels();
-  const minW = planPercent((min.w / width) * 100, 14, 92);
-  const minH = planPercent((min.h / height) * 100, 18, 80);
-  const reservedY = Math.max(10, ((titleBottom + PLAN_TITLE_CUSHION_PX) / height) * 100);
-  return {
-    minY: planPercent(reservedY, 10, 100 - minH),
-    minW,
-    minH,
-  };
-}
-
-function constrainLayout(layout = {}, limits = planLimits()) {
-  const minW = Math.min(limits.minW, 92);
-  const minH = Math.min(limits.minH, 100 - limits.minY);
-  const x = planPercent(layout.x, 0, 100 - minW);
-  const w = planPercent(layout.w, minW, 100 - x);
-  const y = planPercent(layout.y, Math.min(limits.minY, 100 - minH), 100 - minH);
-  const h = planPercent(layout.h, minH, 100 - y);
-  return { x, y, w, h };
-}
-
-function normalizeLayout(layout = {}) {
-  return constrainLayout(layout);
-}
-
-function setRoomVars(el, layout) {
-  const { x, y, w, h } = normalizeLayout(layout);
-  el.style.setProperty('--x', x.toFixed(2));
-  el.style.setProperty('--y', y.toFixed(2));
-  el.style.setProperty('--w', w.toFixed(2));
-  el.style.setProperty('--h', h.toFixed(2));
-}
-
-function buildingLayoutOf(building) {
-  return {
-    x: Number(building?.planX ?? 12),
-    y: Number(building?.planY ?? 14),
-    w: Number(building?.planW ?? 80),
-    h: Number(building?.planH ?? 75),
-  };
-}
-
-function setBuildingVars(layout) {
-  planOutline.style.setProperty('--x', Number(layout.x).toFixed(2));
-  planOutline.style.setProperty('--y', Number(layout.y).toFixed(2));
-  planOutline.style.setProperty('--w', Number(layout.w).toFixed(2));
-  planOutline.style.setProperty('--h', Number(layout.h).toFixed(2));
-}
-
-function buildingLimits() {
-  const bounds = planBoard.getBoundingClientRect();
-  const style = getComputedStyle(planOutline);
-  const minW = Math.min(85, Math.max(20, ((parseFloat(style.minWidth) || 420) / bounds.width) * 100));
-  const minH = Math.min(80, Math.max(25, ((parseFloat(style.minHeight) || 360) / bounds.height) * 100));
-  return { minW, minH };
-}
-
-function constrainBuildingLayout(layout) {
-  const { minW, minH } = buildingLimits();
-  const x = planPercent(layout.x, 2, 100 - minW - 2);
-  const y = planPercent(layout.y, 8, 100 - minH - 2);
-  return {
-    x,
-    y,
-    w: planPercent(layout.w, minW, Math.min(85, 100 - x - 2)),
-    h: planPercent(layout.h, minH, Math.min(80, 100 - y - 2)),
-  };
 }
 
 // The last entry of the Building list. Choosing it asks for a name and opens
@@ -872,751 +748,86 @@ function renderFloorplan() {
   const chosen = buildings.some((building) => building.id === wanted) ? wanted : (buildings[0]?.id || '');
   planSelect.value = chosen;
   if (chosen) localStorage.setItem('securecam.building', chosen);
-  const building = currentPlanBuilding();
-  planOutlineName.textContent = building?.name || '';
-  planOutlineName.title = planOutlineName.textContent ? `Rename ${planOutlineName.textContent}` : 'Rename building';
-  setBuildingVars(buildingLayoutOf(building));
-  renderFloorplanRooms();
-  renderFloorplanCameras();
+  updateFloorplanCounts();
+  redrawPlan();
   syncHeaderBuilding();
+}
+
+function renderFloorplanCameras() {
+  redrawPlan();
 }
 
 function updateFloorplanCounts() {
   const building = currentPlanBuilding();
   const outside = cameras.filter((c) => c.outside && c.buildingId === building?.id).length;
+  planOutsideAdd.disabled = !building;
   planOutsideAdd.title = outside
     ? `${outside} camera${outside === 1 ? '' : 's'} outside the building`
     : 'Add a camera to the area outside the building';
 }
 
-// A room must leave every camera marker inside it clear. Returning false
-// blocks the drag/resize and the saved layout is left untouched.
-// Everything on the plan that is touching or overlapping something it should
-// not: a map from a label to how bad it is (overlapping area, or how far
-// something sticks out, in pixels). Cameras, their names, room titles, the room buttons,
-// the rooms themselves, the building's title and the outside area all count.
-function planOverlaps() {
-  const found = new Map();
-  const rect = (el) => el.getBoundingClientRect();
-  const shared = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
-    * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
-  const sticksOut = (inner, outer) => Math.max(0, outer.left - inner.left) + Math.max(0, inner.right - outer.right)
-    + Math.max(0, outer.top - inner.top) + Math.max(0, inner.bottom - outer.bottom);
-  const shown = (el) => Boolean(el) && el.isConnected && el.getClientRects().length > 0;
-  const label = (el) => el.dataset.roomId || el.dataset.cameraId || el.id || el.className.split(' ')[0];
-  const inside = (inner, outer) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
-    && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
-  const touching = (a, b, kind) => {
-    if (shown(a) && shown(b) && rectsOverlap(rect(a), rect(b), 0)) {
-      found.set(`${kind}:${[label(a), label(b)].sort().join('|')}`, shared(rect(a), rect(b)));
-    }
-  };
-
-  const building = rect(planOutline);
-  const rooms = [...planRoomsEl.querySelectorAll('.plan-room')];
-  rooms.forEach((room, i) => {
-    const box = rect(room);
-    if (!inside(box, building)) found.set(`room-outside-building:${label(room)}`, sticksOut(box, building));
-    touching(room, planOutlineName, 'room-on-building-title');
-    for (const other of rooms.slice(i + 1)) touching(room, other, 'rooms');
-
-    const controls = ['.plan-room-name', '.plan-room-close', '.plan-add-cam', '.plan-resize']
-      .map((selector) => room.querySelector(selector)).filter(shown);
-    controls.forEach((control, j) => {
-      if (!inside(rect(control), box)) found.set(`control-outside-room:${label(room)}:${label(control)}`, sticksOut(rect(control), box));
-      for (const other of controls.slice(j + 1)) {
-        if (rectsOverlap(rect(control), rect(other), 0)) {
-          found.set(`controls:${label(room)}:${label(control)}|${label(other)}`, shared(rect(control), rect(other)));
-        }
-      }
-    });
-
-    const markers = [...room.querySelectorAll('.plan-camera')];
-    markers.forEach((marker, j) => {
-      if (!inside(rect(marker), box)) found.set(`camera-outside-room:${label(marker)}`, sticksOut(rect(marker), box));
-      for (const control of controls) {
-        if (rectsOverlap(rect(marker), rect(control), 0)) {
-          found.set(`camera-on-control:${label(marker)}:${label(control)}`, shared(rect(marker), rect(control)));
-        }
-      }
-      for (const other of markers.slice(j + 1)) touching(marker, other, 'cameras');
-    });
-  });
-
-  const outside = [...planOutsideMarkers.querySelectorAll('.plan-camera')];
-  outside.forEach((marker, j) => {
-    if (rectsOverlap(rect(marker), building, 0)) found.set(`outside-camera-on-building:${label(marker)}`, shared(rect(marker), building));
-    touching(marker, planOutsideAdd, 'outside-camera-on-button');
-    touching(marker, planOutsideLabel, 'outside-camera-on-label');
-    for (const other of outside.slice(j + 1)) touching(marker, other, 'cameras');
-  });
-  if (rectsOverlap(building, rect(planOutsideAdd), 0)) found.set('building-on-outside-button', shared(building, rect(planOutsideAdd)));
-  if (rectsOverlap(building, rect(planOutsideLabel), 0)) found.set('building-on-outside-label', shared(building, rect(planOutsideLabel)));
-  return found;
-}
-
-// Try a move or resize. It is kept only if it creates no new overlap and makes
-// no existing one worse; otherwise the element goes back and false is
-// returned. (An overlap that already exists, say from a much smaller screen,
-// never traps the user: they can still move things apart.)
-function planChangeFits(el, apply) {
-  // Positions live in these CSS variables. They must be put back one by one:
-  // the page's security policy (no inline styles) silently ignores
-  // setAttribute('style', ...), which is how refused moves used to stay on
-  // screen and leave things overlapping.
-  const names = ['--x', '--y', '--w', '--h'];
-  const original = names.map((name) => el.style.getPropertyValue(name));
-  const before = planOverlaps();
-  apply();
-  const ok = [...planOverlaps()].every(([problem, amount]) => before.has(problem)
-    && amount <= before.get(problem) + 0.5);
-  if (!ok) {
-    names.forEach((name, i) => {
-      if (original[i]) el.style.setProperty(name, original[i]);
-      else el.style.removeProperty(name);
-    });
-  }
-  return ok;
-}
-
-function roomFitsCameras(el, layout) {
-  return planChangeFits(el, () => setRoomVars(el, layout));
-}
-
-// The black outline may grow around its rooms, but it can never shrink across
-// a room or inside camera, cover an outside camera, or cover the outside button.
-function buildingFitsContents(layout) {
-  return planChangeFits(planOutline, () => setBuildingVars(layout));
-}
-
-async function saveBuildingLayout(building, layout) {
+// Saving a move or resize. The new place goes into the data straight away, so
+// the model does not jump back while the server is answering; if the server
+// refuses, everything is reloaded and goes back to where it was last saved.
+async function saveBuildingLayout(layout) {
+  const building = currentPlanBuilding();
+  if (!building) return;
+  Object.assign(building, { planX: layout.x, planY: layout.y, planW: layout.w, planH: layout.h });
   try {
-    const saved = await api(`/api/buildings/${encodeURIComponent(building.id)}/layout`, {
+    Object.assign(building, await api(`/api/buildings/${encodeURIComponent(building.id)}/layout`, {
       method: 'PUT', body: JSON.stringify({
         planX: layout.x, planY: layout.y, planW: layout.w, planH: layout.h,
       }),
-    });
-    building.planX = saved.planX;
-    building.planY = saved.planY;
-    building.planW = saved.planW;
-    building.planH = saved.planH;
-    building.planRight = saved.planRight;
-    building.planBottom = saved.planBottom;
+    }));
   } catch {
     await loadPlacements().catch(() => {});
   }
 }
 
-function startBuildingDrag(e) {
-  if (!planEditing) return;
-  if (e.button !== 0 && e.pointerType === 'mouse') return;
-  if (e.target.closest('button, .plan-resize, .plan-room, .plan-camera')) return;
-  e.preventDefault();
-  const building = currentPlanBuilding();
-  if (!building) return;
-  const origin = constrainBuildingLayout(buildingLayoutOf(building));
-  activeBuildingDrag = {
-    id: e.pointerId, bounds: planBoard.getBoundingClientRect(),
-    origin, current: origin, moved: false,
-  };
-  planOutline.classList.add('dragging');
-  planOutline.setPointerCapture?.(e.pointerId);
-
-  const onMove = (ev) => {
-    const state = activeBuildingDrag;
-    if (!state || ev.pointerId !== state.id) return;
-    const wanted = constrainBuildingLayout({
-      ...state.origin,
-      x: state.origin.x + (ev.clientX - e.clientX) / state.bounds.width * 100,
-      y: state.origin.y + (ev.clientY - e.clientY) / state.bounds.height * 100,
-    });
-    if (!buildingFitsContents(wanted)) return;
-    state.current = wanted;
-    state.moved = true;
-  };
-
-  const onEnd = (ev) => {
-    const state = activeBuildingDrag;
-    if (!state || ev.pointerId !== state.id) return;
-    planOutline.removeEventListener('pointermove', onMove);
-    planOutline.removeEventListener('pointerup', onEnd);
-    planOutline.removeEventListener('pointercancel', onEnd);
-    planOutline.releasePointerCapture?.(ev.pointerId);
-    planOutline.classList.remove('dragging');
-    activeBuildingDrag = null;
-    if (state.moved) saveBuildingLayout(building, state.current);
-  };
-
-  planOutline.addEventListener('pointermove', onMove);
-  planOutline.addEventListener('pointerup', onEnd);
-  planOutline.addEventListener('pointercancel', onEnd);
-}
-
-function startBuildingResize(e) {
-  if (e.button !== 0 && e.pointerType === 'mouse') return;
-  e.preventDefault();
-  e.stopPropagation();
-  const building = currentPlanBuilding();
-  if (!building) return;
-  const origin = constrainBuildingLayout(buildingLayoutOf(building));
-  activeBuildingResize = {
-    id: e.pointerId, bounds: planBoard.getBoundingClientRect(),
-    origin, current: origin, moved: false,
-  };
-  planOutlineResize.setPointerCapture?.(e.pointerId);
-
-  const onMove = (ev) => {
-    const state = activeBuildingResize;
-    if (!state || ev.pointerId !== state.id) return;
-    const wanted = constrainBuildingLayout({
-      ...state.origin,
-      w: state.origin.w + (ev.clientX - e.clientX) / state.bounds.width * 100,
-      h: state.origin.h + (ev.clientY - e.clientY) / state.bounds.height * 100,
-    });
-    if (!buildingFitsContents(wanted)) return;
-    state.current = wanted;
-    state.moved = true;
-  };
-
-  const onEnd = (ev) => {
-    const state = activeBuildingResize;
-    if (!state || ev.pointerId !== state.id) return;
-    planOutlineResize.removeEventListener('pointermove', onMove);
-    planOutlineResize.removeEventListener('pointerup', onEnd);
-    planOutlineResize.removeEventListener('pointercancel', onEnd);
-    planOutlineResize.releasePointerCapture?.(ev.pointerId);
-    activeBuildingResize = null;
-    if (state.moved) saveBuildingLayout(building, state.current);
-  };
-
-  planOutlineResize.addEventListener('pointermove', onMove);
-  planOutlineResize.addEventListener('pointerup', onEnd);
-  planOutlineResize.addEventListener('pointercancel', onEnd);
-}
-
-planOutline.addEventListener('pointerdown', startBuildingDrag);
-planOutline.addEventListener('keydown', (e) => {
-  if (!planEditing) return;
-  if (e.target !== planOutline) return;
-  const step = e.shiftKey ? 5 : 1;
-  let dx = 0;
-  let dy = 0;
-  if (e.key === 'ArrowLeft') dx = -step;
-  else if (e.key === 'ArrowRight') dx = step;
-  else if (e.key === 'ArrowUp') dy = -step;
-  else if (e.key === 'ArrowDown') dy = step;
-  else return;
-  e.preventDefault();
-  const building = currentPlanBuilding();
-  if (!building) return;
-  const origin = constrainBuildingLayout(buildingLayoutOf(building));
-  const wanted = constrainBuildingLayout({ ...origin, x: origin.x + dx, y: origin.y + dy });
-  if (!buildingFitsContents(wanted)) return;
-  saveBuildingLayout(building, wanted);
-});
-planOutlineResize.addEventListener('pointerdown', startBuildingResize);
-planOutlineResize.addEventListener('keydown', (e) => {
-  const step = e.shiftKey ? 5 : 1;
-  let dx = 0;
-  let dy = 0;
-  if (e.key === 'ArrowLeft') dx = -step;
-  else if (e.key === 'ArrowRight') dx = step;
-  else if (e.key === 'ArrowUp') dy = -step;
-  else if (e.key === 'ArrowDown') dy = step;
-  else return;
-  e.preventDefault();
-  const building = currentPlanBuilding();
-  if (!building) return;
-  const origin = constrainBuildingLayout(buildingLayoutOf(building));
-  const wanted = constrainBuildingLayout({ ...origin, w: origin.w + dx, h: origin.h + dy });
-  if (!buildingFitsContents(wanted)) return;
-  saveBuildingLayout(building, wanted);
-});
-
-// ---------- camera markers ----------
-const markerOf = (camera) => camera?.marker || { x: 50, y: 50, rotation: 0 };
-
-function setMarkerVars(el, marker = {}) {
-  el.style.setProperty('--cx', Number(marker.x ?? 50).toFixed(2));
-  el.style.setProperty('--cy', Number(marker.y ?? 50).toFixed(2));
-  el.style.setProperty('--rot', `${Number(marker.rotation ?? 0)}deg`);
-}
-
-function rectsOverlap(a, b, padding = 2) {
-  return !(a.right + padding <= b.left || b.right + padding <= a.left
-    || a.bottom + padding <= b.top || b.bottom + padding <= a.top);
-}
-
-// One marker may not sit on another, and a marker may not cover the controls
-// reserved for the room or the outside area.
-function markerCollision(el) {
-  const rect = el.getBoundingClientRect();
-  for (const other of planCameraEls.values()) {
-    if (other === el || !other.isConnected) continue;
-    if (rectsOverlap(rect, other.getBoundingClientRect())) return other;
+async function saveRoomLayout(roomId, layout) {
+  const room = currentPlanBuilding()?.rooms.find((r) => r.id === roomId);
+  if (!room) return;
+  const payload = { x: layout.x, y: layout.y, w: layout.w, h: layout.h };
+  Object.assign(room, payload);
+  try {
+    Object.assign(room, await api(`/api/rooms/${encodeURIComponent(room.id)}/layout`, {
+      method: 'PUT', body: JSON.stringify(payload),
+    }));
+  } catch {
+    await loadPlacements().catch(() => {});
   }
-  if (el.parentElement === planOutsideMarkers) {
-    if (rectsOverlap(rect, planOutsideAdd.getBoundingClientRect())) return planOutsideAdd;
-    if (rectsOverlap(rect, planOutsideLabel.getBoundingClientRect())) return planOutsideLabel;
-  }
-  return null;
-}
-
-function markerHitsRoomControls(el) {
-  const room = el.parentElement;
-  if (!room?.classList.contains('plan-room')) return false;
-  const box = el.getBoundingClientRect();
-  for (const selector of ['.plan-room-name', '.plan-room-close', '.plan-add-cam', '.plan-resize']) {
-    const control = room.querySelector(selector);
-    if (control && rectsOverlap(box, control.getBoundingClientRect(), 0)) return true;
-  }
-  return false;
-}
-
-// Twelve clockwise positions around a room: three per side, never in a corner.
-// Padding comes from the marker's own size so even a small room stays safe.
-function cameraEdgeSpots(el) {
-  const box = el.parentElement.getBoundingClientRect();
-  const padX = Math.min(45, (el.offsetWidth / 2 + 6) / box.width * 100);
-  const padY = Math.min(45, (el.offsetHeight / 2 + 6) / box.height * 100);
-  const leftX = padX;
-  const rightX = 100 - padX;
-  const topY = padY;
-  const bottomY = 100 - padY;
-  const alongX = [0.25, 0.5, 0.75].map((f) => planPercent(f * 100, leftX, rightX));
-  const alongY = [0.25, 0.5, 0.75].map((f) => planPercent(f * 100, topY, bottomY));
-  return [
-    { x: alongX[1], y: topY }, { x: alongX[2], y: topY },
-    { x: rightX, y: alongY[0] }, { x: rightX, y: alongY[1] }, { x: rightX, y: alongY[2] },
-    { x: alongX[2], y: bottomY }, { x: alongX[1], y: bottomY }, { x: alongX[0], y: bottomY },
-    { x: leftX, y: alongY[2] }, { x: leftX, y: alongY[1] }, { x: leftX, y: alongY[0] },
-    { x: alongX[0], y: topY },
-  ];
-}
-
-// Outside cameras use the same twelve-spot pattern around the building walls.
-function outsideCameraSpots(el) {
-  const board = planBoard.getBoundingClientRect();
-  const building = planOutline.getBoundingClientRect();
-  const padX = (el.offsetWidth / 2 + 8) / board.width * 100;
-  const padY = (el.offsetHeight / 2 + 8) / board.height * 100;
-  const left = (building.left - board.left) / board.width * 100;
-  const right = (building.right - board.left) / board.width * 100;
-  const top = (building.top - board.top) / board.height * 100;
-  const bottom = (building.bottom - board.top) / board.height * 100;
-  const topY = planPercent(top - padY, padY, 100 - padY);
-  const bottomY = planPercent(bottom + padY, padY, 100 - padY);
-  const leftX = planPercent(left - padX, padX, 100 - padX);
-  const rightX = planPercent(right + padX, padX, 100 - padX);
-  const mix = (a, b, f) => a + (b - a) * f;
-  const alongX = [0.25, 0.5, 0.75].map((f) => planPercent(mix(left, right, f), padX, 100 - padX));
-  const alongY = [0.25, 0.5, 0.75].map((f) => planPercent(mix(top, bottom, f), padY, 100 - padY));
-  return [
-    { x: alongX[1], y: topY }, { x: alongX[2], y: topY },
-    { x: rightX, y: alongY[0] }, { x: rightX, y: alongY[1] }, { x: rightX, y: alongY[2] },
-    { x: alongX[2], y: bottomY }, { x: alongX[1], y: bottomY }, { x: alongX[0], y: bottomY },
-    { x: leftX, y: alongY[2] }, { x: leftX, y: alongY[1] }, { x: leftX, y: alongY[0] },
-    { x: alongX[0], y: topY },
-  ];
-}
-
-function spotIndex(spots, marker) {
-  return spots.findIndex((spot) => Math.abs(spot.x - marker.x) < 0.6
-    && Math.abs(spot.y - marker.y) < 0.6);
-}
-
-// The button shows where the next clockwise step goes: right along the top,
-// down the right side, left along the bottom, up the left side.
-const POSITION_ARROWS = ['→', '↓', '←', '↑'];
-const POSITION_DIRECTIONS = ['right', 'down', 'left', 'up'];
-
-function updateCameraPositionIcon(el, marker) {
-  const button = el.querySelector('.plan-camera-position');
-  if (!button) return;
-  const spots = el.parentElement === planOutsideMarkers
-    ? outsideCameraSpots(el)
-    : cameraEdgeSpots(el);
-  let index = spotIndex(spots, marker);
-  if (index < 0) {
-    let best = Infinity;
-    spots.forEach((spot, i) => {
-      const distance = (spot.x - marker.x) ** 2 + (spot.y - marker.y) ** 2;
-      if (distance < best) { best = distance; index = i; }
-    });
-  }
-  const spot = spots[Math.max(0, index)];
-  // The last top spot wraps back to the first one, so detect the side from
-  // coordinates instead of assuming three positions per side.
-  let edge = 3;
-  if (Math.abs(spot.y - spots[0].y) < 0.6) edge = 0;
-  else if (Math.abs(spot.x - spots[2].x) < 0.6) edge = 1;
-  else if (Math.abs(spot.y - spots[5].y) < 0.6) edge = 2;
-  button.textContent = POSITION_ARROWS[edge];
-  button.title = `Move camera ${POSITION_DIRECTIONS[edge]} to the next position`;
-  button.setAttribute('aria-label', button.title);
-}
-
-function spotIsFree(el, spot, rotation) {
-  setMarkerVars(el, { ...spot, rotation });
-  if (markerCollision(el)) return false;
-  if (el.parentElement === planOutsideMarkers) {
-    return !rectsOverlap(el.getBoundingClientRect(), planOutline.getBoundingClientRect(), 0);
-  }
-  return !markerHitsRoomControls(el);
 }
 
 async function saveCameraMarker(id, marker) {
+  const camera = cameras.find((c) => c.id === id);
+  const payload = { x: marker.x, y: marker.y, rotation: marker.rotation };
+  if (camera) camera.marker = payload;
   try {
     const saved = await api(`/api/cameras/${encodeURIComponent(id)}/marker`, {
-      method: 'PUT', body: JSON.stringify(marker),
+      method: 'PUT', body: JSON.stringify(payload),
     });
-    const camera = cameras.find((c) => c.id === id);
     if (camera) camera.marker = saved;
     return saved;
   } catch {
-    await loadPlacements().catch(() => {});
+    await refresh();
     return null;
   }
 }
 
-async function rotateCameraMarker(id) {
-  if (!planEditing) return;
-  const camera = cameras.find((c) => c.id === id);
-  if (!camera) return;
-  const marker = markerOf(camera);
-  const saved = await saveCameraMarker(id, { ...marker, rotation: (marker.rotation + 45) % 360 });
-  const el = planCameraEls.get(id);
-  if (saved && el) {
-    setMarkerVars(el, saved);
-    updateCameraPositionIcon(el, saved);
-  }
-}
-
-// The top-left circle steps the marker through its twelve edge positions.
-async function cycleCameraPosition(id) {
-  if (!planEditing) return;
-  const camera = cameras.find((c) => c.id === id);
-  const el = planCameraEls.get(id);
-  if (!camera || !el) return;
-  const marker = markerOf(camera);
-  const spots = el.parentElement === planOutsideMarkers
-    ? outsideCameraSpots(el)
-    : cameraEdgeSpots(el);
-  const current = spotIndex(spots, marker);
-  let chosen = null;
-  for (let step = 1; step <= spots.length; step += 1) {
-    const spot = spots[(current + step) % spots.length];
-    if (spotIsFree(el, spot, marker.rotation)) {
-      chosen = spot;
-      break;
-    }
-  }
-  if (!chosen) {
-    setMarkerVars(el, marker);
-    updateCameraPositionIcon(el, marker);
-    return;
-  }
-  const saved = await saveCameraMarker(id, { ...chosen, rotation: marker.rotation });
-  const final = saved || marker;
-  setMarkerVars(el, final);
-  updateCameraPositionIcon(el, final);
-}
-
-function makeCameraMarker(camera) {
-  const el = cameraMarkerTpl.content.firstElementChild.cloneNode(true);
-  el.dataset.cameraId = camera.id;
-  el.querySelector('.plan-camera-name').textContent = camera.name;
-  const position = el.querySelector('.plan-camera-position');
-  const rotate = el.querySelector('.plan-camera-rotate');
-  // Keep the room's drag handler from capturing pointer events on the marker;
-  // a plain click on the icon or name must be able to select this camera.
-  el.addEventListener('pointerdown', (e) => e.stopPropagation());
-  for (const button of [position, rotate]) {
-    button.addEventListener('pointerdown', (e) => e.stopPropagation());
-  }
-  position.addEventListener('click', (e) => {
-    e.stopPropagation();
-    cycleCameraPosition(camera.id);
-  });
-  rotate.addEventListener('click', (e) => {
-    e.stopPropagation();
-    rotateCameraMarker(camera.id);
-  });
-  el.addEventListener('click', (e) => {
-    if (e.target.closest('button')) return;
-    selectCamera(camera.id);
-  });
-  el.addEventListener('keydown', (e) => handleCameraKeys(e, camera.id, el));
-  return el;
-}
-
-function renderFloorplanCameras() {
-  if (activeBuildingDrag || activeBuildingResize) return;
-  const building = currentPlanBuilding();
-  const rooms = [...planRoomsEl.querySelectorAll('.plan-room')];
-  const seen = new Set();
-  for (const camera of cameras) {
-    if (!building || camera.buildingId !== building.id) continue;
-    let parent = planOutsideMarkers;
-    if (!camera.outside) {
-      parent = rooms.find((room) => room.dataset.roomId === camera.roomId);
-      if (!parent) continue;
-    }
-    seen.add(camera.id);
-    let el = planCameraEls.get(camera.id);
-    if (!el) {
-      el = makeCameraMarker(camera);
-      planCameraEls.set(camera.id, el);
-    }
-    if (el.parentElement !== parent) parent.appendChild(el);
-    el.querySelector('.plan-camera-name').textContent = camera.name;
-    el.classList.toggle('active', camera.id === selectedCameraId);
-    const marker = markerOf(camera);
-    setMarkerVars(el, marker);
-    updateCameraPositionIcon(el, marker);
-  }
-  for (const [id, el] of planCameraEls) {
-    if (!seen.has(id)) {
-      el.remove();
-      planCameraEls.delete(id);
-    }
-  }
-}
-
-function handleCameraKeys(e, id, el) {
-  if (e.target.closest('button')) return;
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    e.stopPropagation();
-    selectCamera(id);
-    return;
-  }
-  if (e.key === 'r' || e.key === 'R') {
-    e.preventDefault();
-    e.stopPropagation();
-    rotateCameraMarker(id);
-    return;
-  }
-  if (e.key === 'p' || e.key === 'P') {
-    e.preventDefault();
-    e.stopPropagation();
-    cycleCameraPosition(id);
-  }
-}
-
-// Re-clamp the layout when the board changes size; a room that was big enough
-// on a wide screen must not become too small on a narrow one.
-window.addEventListener('resize', () => {
-  clearTimeout(planResizeTimer);
-  planResizeTimer = setTimeout(() => {
-    if (!activeRoomDrag && !activeRoomResize && !activeBuildingDrag && !activeBuildingResize) {
-      renderFloorplanRooms();
-      renderFloorplanCameras();
-    }
-  }, 120);
-});
-
-function renderFloorplanRooms() {
-  planRoomsEl.innerHTML = '';
-  const building = currentPlanBuilding();
-  const rooms = building?.rooms || [];
-  planEmpty.classList.toggle('hidden', rooms.length > 0);
-  for (const room of rooms) {
-    const el = roomTpl.content.firstElementChild.cloneNode(true);
-    el.dataset.roomId = room.id;
-    el.setAttribute('aria-label', `${room.name} room. Drag to move, corner icon to resize.`);
-    setRoomVars(el, room);
-    const nameButton = el.querySelector('.plan-room-name');
-    nameButton.textContent = room.name;
-    nameButton.title = `Rename ${room.name}`;
-    nameButton.addEventListener('pointerdown', (e) => e.stopPropagation());
-    nameButton.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (!planEditing) return;
-      openRename('room', room);
-    });
-    const addButton = el.querySelector('.plan-add-cam');
-    addButton.addEventListener('pointerdown', (e) => e.stopPropagation());
-    addButton.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openDialog(null, { buildingId: building.id, roomId: room.id });
-    });
-    const closeButton = el.querySelector('.plan-room-close');
-    closeButton.title = `Delete ${room.name}`;
-    closeButton.setAttribute('aria-label', `Delete ${room.name}`);
-    closeButton.addEventListener('pointerdown', (e) => e.stopPropagation());
-    closeButton.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (!planEditing) return;
-      deleteRoomFromPlan(room);
-    });
-    const resizeHandle = el.querySelector('.plan-resize');
-    resizeHandle.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      startRoomResize(e, room, el);
-    });
-    resizeHandle.addEventListener('keydown', (e) => {
-      e.stopPropagation();
-      handleResizeKeys(e, room, el);
-    });
-    el.addEventListener('pointerdown', (e) => startRoomDrag(e, room, el));
-    el.addEventListener('keydown', (e) => handleRoomKeys(e, room, el));
-    planRoomsEl.appendChild(el);
-  }
-  setPlanEditing(planEditing);
-}
-
-async function saveRoomLayout(room, layout) {
-  const payload = normalizeLayout(layout);
-  try {
-    await api(`/api/rooms/${encodeURIComponent(room.id)}/layout`, {
-      method: 'PUT', body: JSON.stringify(payload),
-    });
-    Object.assign(room, payload);
-  } catch (err) {
-    // Put everything back where the server last saved it.
-    await loadPlacements().catch(() => renderFloorplanRooms());
-  }
-}
-
-function startRoomDrag(e, room, el) {
-  if (!planEditing) return;
-  if (e.button !== 0 && e.pointerType === 'mouse') return;
-  if (e.target.closest('button, .plan-camera')) return;
-  e.preventDefault();
-  const bounds = planRoomsEl.getBoundingClientRect();
-  const limits = planLimits();
-  const layout = constrainLayout(room, limits);
-  activeRoomDrag = {
-    id: e.pointerId, el, room, bounds, limits,
-    startX: e.clientX, startY: e.clientY,
-    origin: { ...layout }, layout, moved: false,
-  };
-  el.classList.add('dragging');
-  el.setPointerCapture?.(e.pointerId);
-
-  const onMove = (ev) => {
-    const drag = activeRoomDrag;
-    if (!drag || ev.pointerId !== drag.id) return;
-    const dx = (ev.clientX - drag.startX) / drag.bounds.width * 100;
-    const dy = (ev.clientY - drag.startY) / drag.bounds.height * 100;
-    // Only a position that was accepted is remembered, so a refused move can
-    // never be the one that gets saved when the pointer is released.
-    const wanted = {
-      ...drag.layout,
-      x: planPercent(drag.origin.x + dx, 0, 100 - drag.layout.w),
-      y: planPercent(drag.origin.y + dy, drag.limits.minY, 100 - drag.layout.h),
-    };
-    if (!roomFitsCameras(drag.el, wanted)) return;
-    drag.layout = wanted;
-    if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) drag.moved = true;
-  };
-
-  const onEnd = (ev) => {
-    const drag = activeRoomDrag;
-    if (!drag || ev.pointerId !== drag.id) return;
-    el.removeEventListener('pointermove', onMove);
-    el.removeEventListener('pointerup', onEnd);
-    el.removeEventListener('pointercancel', onEnd);
-    el.releasePointerCapture?.(ev.pointerId);
-    el.classList.remove('dragging');
-    activeRoomDrag = null;
-    if (drag.moved) saveRoomLayout(drag.room, drag.layout);
-  };
-
-  el.addEventListener('pointermove', onMove);
-  el.addEventListener('pointerup', onEnd);
-  el.addEventListener('pointercancel', onEnd);
-}
-
-function startRoomResize(e, room, el) {
-  if (!planEditing) return;
-  if (e.button !== 0 && e.pointerType === 'mouse') return;
-  e.preventDefault();
-  const bounds = planRoomsEl.getBoundingClientRect();
-  const limits = planLimits();
-  const layout = constrainLayout(room, limits);
-  activeRoomResize = {
-    id: e.pointerId, el, room, bounds, limits,
-    startX: e.clientX, startY: e.clientY,
-    origin: { ...layout }, layout, moved: false,
-  };
-  el.classList.add('resizing');
-  el.setPointerCapture?.(e.pointerId);
-
-  const onMove = (ev) => {
-    const resize = activeRoomResize;
-    if (!resize || ev.pointerId !== resize.id) return;
-    const dx = (ev.clientX - resize.startX) / resize.bounds.width * 100;
-    const dy = (ev.clientY - resize.startY) / resize.bounds.height * 100;
-    // As with dragging: a refused size is never kept, so it cannot be saved.
-    const wanted = {
-      ...resize.layout,
-      w: planPercent(resize.origin.w + dx, resize.limits.minW, 100 - resize.origin.x),
-      h: planPercent(resize.origin.h + dy, resize.limits.minH, 100 - resize.origin.y),
-    };
-    if (!roomFitsCameras(resize.el, wanted)) return;
-    resize.layout = wanted;
-    if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) resize.moved = true;
-  };
-
-  const onEnd = (ev) => {
-    const resize = activeRoomResize;
-    if (!resize || ev.pointerId !== resize.id) return;
-    el.removeEventListener('pointermove', onMove);
-    el.removeEventListener('pointerup', onEnd);
-    el.removeEventListener('pointercancel', onEnd);
-    el.releasePointerCapture?.(ev.pointerId);
-    el.classList.remove('resizing');
-    activeRoomResize = null;
-    if (resize.moved) saveRoomLayout(resize.room, resize.layout);
-  };
-
-  el.addEventListener('pointermove', onMove);
-  el.addEventListener('pointerup', onEnd);
-  el.addEventListener('pointercancel', onEnd);
-}
-
-function handleResizeKeys(e, room, el) {
-  if (!planEditing) return;
-  const step = e.shiftKey ? 5 : 1;
-  let dx = 0;
-  let dy = 0;
-  if (e.key === 'ArrowLeft') dx = -step;
-  else if (e.key === 'ArrowRight') dx = step;
-  else if (e.key === 'ArrowUp') dy = -step;
-  else if (e.key === 'ArrowDown') dy = step;
-  else return;
-  e.preventDefault();
-  const limits = planLimits();
-  const layout = constrainLayout(room, limits);
-  layout.w = planPercent(layout.w + dx, limits.minW, 100 - layout.x);
-  layout.h = planPercent(layout.h + dy, limits.minH, 100 - layout.y);
-  if (!roomFitsCameras(el, layout)) return;
-  setRoomVars(el, layout);
-  saveRoomLayout(room, layout);
-}
-
-function handleRoomKeys(e, room, el) {
-  if (!planEditing) return;
-  if (e.target.closest('button')) return;
-  const step = e.shiftKey ? 5 : 1;
-  let dx = 0;
-  let dy = 0;
-  if (e.key === 'ArrowLeft') dx = -step;
-  else if (e.key === 'ArrowRight') dx = step;
-  else if (e.key === 'ArrowUp') dy = -step;
-  else if (e.key === 'ArrowDown') dy = step;
-  else return;
-  e.preventDefault();
-  const limits = planLimits();
-  const layout = constrainLayout(room, limits);
-  layout.x = planPercent(layout.x + dx, 0, 100 - layout.w);
-  layout.y = planPercent(layout.y + dy, limits.minY, 100 - layout.h);
-  if (!roomFitsCameras(el, layout)) return;
-  setRoomVars(el, layout);
-  saveRoomLayout(room, layout);
-}
+// Everything plan3d.js reads and calls. It never touches the server itself.
+window.planHost = {
+  building: currentPlanBuilding,
+  cameras: () => cameras,
+  selectedCameraId: () => selectedCameraId,
+  editing: () => planEditing,
+  selectCamera: (id) => selectCamera(id),
+  addCamera: (placement) => openDialog(null, placement),
+  rename: (type, item) => openRename(type, item),
+  deleteRoom: (room) => deleteRoomFromPlan(room),
+  saveBuilding: saveBuildingLayout,
+  saveRoom: saveRoomLayout,
+  saveMarker: saveCameraMarker,
+};
 
 function openRoomDialog() {
   if (!planEditing) return;
@@ -1648,7 +859,7 @@ buildingForm.addEventListener('submit', async (e) => {
   try {
     const created = await api('/api/buildings', { method: 'POST', body: JSON.stringify({ name }) });
     buildingDialog.close();
-    // Go straight to the new building: an empty outline centred on the grass.
+    // Go straight to the new building: empty, in the middle of the lawn.
     planShowBuildingId = created.id;
     await loadPlacements();
   } catch (err) {
@@ -1662,12 +873,8 @@ function switchBuilding(id) {
   if (!id || !buildings.some((building) => building.id === id)) return;
   localStorage.setItem('securecam.building', id);
   planSelect.value = id;
-  const building = buildings.find((b) => b.id === id);
-  planOutlineName.textContent = building?.name || '';
-  planOutlineName.title = planOutlineName.textContent ? `Rename ${planOutlineName.textContent}` : 'Rename building';
-  setBuildingVars(buildingLayoutOf(building));
-  renderFloorplanRooms();
-  renderFloorplanCameras();
+  updateFloorplanCounts();
+  redrawPlan();
   syncHeaderBuilding();
 }
 
@@ -1771,11 +978,6 @@ function openRename(type, item) {
   renameInput.select();
 }
 
-planOutlineName.addEventListener('click', () => {
-  if (!planEditing) return;
-  const building = currentPlanBuilding();
-  if (building) openRename('building', building);
-});
 document.getElementById('rename-cancel').addEventListener('click', () => renameDialog.close());
 renameForm.addEventListener('submit', async (e) => {
   e.preventDefault();

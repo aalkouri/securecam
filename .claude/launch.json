@@ -1,6 +1,12 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "securecam", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 8080 }
+    { "name": "securecam", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 8080 },
+    {
+      "name": "securecam-test",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-Command", "$env:SECURECAM_DATA = \"$env:TEMP\\securecam-3d\"; $env:PORT = '8097'; $env:HOST = '127.0.0.1'; $env:MAIL_LOG = '1'; node server/index.js"],
+      "port": 8097
+    }
   ]
 }

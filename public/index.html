@@ -65,19 +65,21 @@
       </div>
     </div>
 
-    <!-- Building layout. It opens locked: the cameras (to view them), the
-         "+ camera" buttons and the building's corner resize handle respond.
-         The Edit button unlocks moving rooms or the building, resizing rooms,
-         renaming and deleting. -->
+    <!-- Building layout: a 3D model drawn by plan3d.js on the canvas, with the
+         names and buttons floating over it. It opens locked: the cameras (to
+         view them), the "+ camera" buttons and the building's corner handle
+         respond. The Edit button unlocks moving rooms, cameras or the
+         building, resizing rooms, renaming and deleting. -->
     <section class="floorplan panel" id="floorplan" aria-labelledby="floorplan-title">
       <div class="floorplan-head">
         <div>
           <h2 id="floorplan-title">Building layout</h2>
-          <p class="hint" id="floorplan-hint-locked">Click a camera below to show its feed at the top.
-            Drag the building's corner to resize it; press Edit to move, rename or delete.</p>
-          <p class="hint hidden" id="floorplan-hint-editing">Drag the building or a room to move it and use the
-            corner icons to resize. Click a title to rename. A camera's top-left circle steps it through
-            twelve edge positions; its top-right circle rotates it.</p>
+          <p class="hint" id="floorplan-hint-locked">Click a camera to show its feed at the top. Drag to look
+            around; pinch or use + and − to zoom. Drag the building's corner handle to resize it; press Edit to
+            move, rename or delete.</p>
+          <p class="hint hidden" id="floorplan-hint-editing">Drag the building, a room or a camera to move it
+            and use the corner handles to resize. Click a title to rename. The arrow beside a camera steps it
+            through twelve wall positions; the ↻ beside it turns it.</p>
         </div>
         <div class="floorplan-controls">
           <label for="floorplan-building">Building</label>
@@ -89,20 +91,28 @@
         <button type="button" id="floorplan-edit" aria-pressed="false">Edit</button>
       </div>
       <div class="floorplan-board" id="floorplan-board">
-        <span class="floorplan-outside-label" id="floorplan-outside-label">Outside</span>
-        <button type="button" class="plan-outside-add" id="floorplan-add-outside">+ Outside Camera</button>
-        <div class="floorplan-outside-markers" id="floorplan-outside-markers"></div>
-        <div class="floorplan-building" id="floorplan-outline" role="group" aria-label="Building">
-          <button type="button" class="floorplan-building-name" id="floorplan-outline-name" title="Rename building"></button>
-          <div class="floorplan-rooms" id="floorplan-rooms"></div>
-          <p class="floorplan-empty hidden" id="floorplan-empty">No rooms in this building yet. Add a room to start your layout.</p>
-          <div class="floorplan-building-resize" id="floorplan-building-resize"
+        <canvas class="plan3d-canvas" id="plan3d-canvas" role="img" aria-label="3D model of the building layout"></canvas>
+        <!-- Names and buttons. plan3d.js adds one set per room and camera and
+             keeps each over its place in the model. -->
+        <div class="plan3d-labels" id="plan3d-labels">
+          <button type="button" class="floorplan-building-name off" id="floorplan-outline-name" title="Rename building"></button>
+          <div class="floorplan-building-resize off" id="floorplan-building-resize"
             role="separator" aria-label="Resize building" tabindex="0" title="Drag to resize the building">
             <svg class="resize-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" />
             </svg>
           </div>
+          <p class="floorplan-empty off" id="floorplan-empty">No rooms in this building yet. Add a room to start your layout.</p>
         </div>
+        <div class="plan3d-hud" role="group" aria-label="View">
+          <button type="button" id="plan3d-mode" title="Look straight down at the building">Top view</button>
+          <button type="button" class="square" id="plan3d-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+          <button type="button" class="square" id="plan3d-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+          <button type="button" class="square" id="plan3d-reset" title="Back to the starting view" aria-label="Reset view">⟲</button>
+        </div>
+        <button type="button" class="plan-outside-add" id="floorplan-add-outside">+ Outside Camera</button>
+        <p class="plan3d-fallback hidden" id="plan3d-fallback">The building layout needs 3D graphics (WebGL), which this
+          browser has turned off or does not support.</p>
       </div>
     </section>
   </main>
@@ -379,27 +389,30 @@
 
   <template id="room-template">
     <div class="plan-room" role="group">
-      <div class="plan-room-head">
-        <button type="button" class="plan-room-name" title="Rename room"></button>
-        <span class="plan-room-tools">
-          <button type="button" class="plan-room-close" title="Delete room" aria-label="Delete room">✕</button>
-        </span>
-      </div>
-      <button type="button" class="plan-add-cam">+ camera</button>
-      <div class="plan-resize" role="separator" aria-label="Resize room" tabindex="0" title="Drag to resize">
-        <svg class="resize-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" />
+      <button type="button" class="plan-room-name" title="Rename room"></button>
+      <button type="button" class="plan-add-cam" title="Add a camera" aria-label="Add a camera">
+        <svg viewBox="0 0 30 16" aria-hidden="true">
+          <path d="M1 8h8M5 4v8" />
+          <path d="M14 4.5h9a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 12.500 10V6A1.5 1.5 0 0 1 14 4.5zM24.500 7l4-2v6l-4-2" />
         </svg>
-      </div>
+      </button>
+      <button type="button" class="plan-room-close" title="Delete room" aria-label="Delete room">✕</button>
+    </div>
+  </template>
+
+  <template id="room-resize-template">
+    <div class="plan-resize" role="separator" aria-label="Resize room" tabindex="0" title="Drag to resize">
+      <svg class="resize-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" />
+      </svg>
     </div>
   </template>
 
   <template id="camera-marker-template">
     <div class="plan-camera" role="group" tabindex="0" aria-label="Camera. Click to view.">
-      <button type="button" class="plan-camera-position" title="Move camera right to the next position" aria-label="Move camera right to the next position">→</button>
-      <button type="button" class="plan-camera-rotate" title="Rotate camera clockwise" aria-label="Rotate camera clockwise">↻</button>
-      <span class="plan-camera-icon" aria-hidden="true"><img src="/camera-marker.png" alt=""></span>
-      <span class="plan-camera-name"></span>
+      <button type="button" class="plan-camera-position" title="Move camera to the next wall position" aria-label="Move camera to the next wall position">→</button>
+      <span class="plan-camera-name"><span class="plan-camera-dot" aria-hidden="true"></span><span class="plan-camera-text"></span></span>
+      <button type="button" class="plan-camera-rotate" title="Turn camera clockwise" aria-label="Turn camera clockwise">↻</button>
     </div>
   </template>
 
@@ -427,6 +440,7 @@
   <script src="/object-details.js"></script>
   <script src="/account-bar.js"></script>
   <script src="/app.js"></script>
+  <script type="module" src="/plan3d.js"></script>
   <script src="/card.js"></script>
 </body>
 </html>
