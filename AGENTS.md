@@ -29,6 +29,9 @@ h264 even when the stream is H.265). RTSP must be enabled in the Reolink app.
 | `server/store.js` | JSON-file persistence in `data/` (gitignored) |
 | `server/cameras.js` | Camera types (`reolink`, `generic`), validation, stream URLs, browser-safe view |
 | `server/streams.js` | ffprobe/ffmpeg process manager |
+| `server/reolink.js` | Client for the Reolink camera HTTP API (SD card, zoom, snapshot, schedule) |
+| `server/card.js` | `/api/cameras/:id/card...` routes and the `data/card-cache/` clip cache |
+| `server/archives.js`, `server/offsite.js` | Nightly alert-clip ZIPs; verified move to cloud storage with rclone |
 | `server/database.js` | SQLite (`node:sqlite`) objects, sightings, alerts, detection settings |
 | `server/detector.js` | ONNX detection (YOLOv8n) + 512-d vehicle re-ID (YOLO26n-ReID) |
 | `server/detection.js` | Periodic frame capture, detection loop, alert creation |
@@ -119,6 +122,40 @@ Only plain filenames are accepted, so a camera URL can never reach other files
 on disk. Clips are not committed: `data/` is gitignored, and clips taken from
 elsewhere (e.g. YouTube samples) are not ours to redistribute.
 
+## SD card access (Reolink HTTP API)
+
+The full view has a **Card** button for Reolink cameras that have a **card
+access port** (`apiPort`, under Advanced options). Blank means off, so the
+password is never sent to a port nobody chose.
+
+- `apiSecure` (default on) means HTTPS. The camera's certificate is self-signed
+  and is not verified. Plain HTTP puts the admin password on the wire in clear
+  text, so it is only for a camera on the same home network. **Don't forward
+  the camera's port 80 to the internet**; forward 443 or use a VPN.
+- The token is part of the request URL: never log a URL or pass on the camera's
+  reply. Only `ReolinkError` texts written by us reach the browser, and never
+  with status 401 (the page would treat that as signed out).
+- One sign-in is shared per camera, and a refused password is not retried for a
+  minute, because cameras limit sessions and lock out.
+- Clip times are the camera's own clock, without a time zone.
+- A clip is copied to `data/card-cache/` (6 hours, 2 GB at most), then re-tagged
+  for H.265 browsers or converted to 1080p H.264. Downloads are the original.
+- The schedule editor only changes motion/AI tables. `TIMING` (24/7) is never
+  switched on: the owner's card is not endurance-rated.
+- Two-way talk is not built. Different hours per weekday cannot be set.
+- `npm test` runs against `test/fake-reolink.mjs`. **Not yet tried on a real
+  camera** (Dec 2026): check field names there first if something misbehaves.
+
+## Alert clip retention
+
+Clips are zipped per day, stay browsable for 30 days, then leave the server.
+With `archiveRemote` set (e.g. `gdrive:SecureCam`, needs rclone configured for
+the service's user) each ZIP and a JSON manifest go to `<remote>/YYYY/MM/`, and
+the local ZIP is deleted only after the remote MD5 matches; a failure is logged
+and retried the next night. Without it, ZIPs are deleted at 30 days.
+**Before setting it on the public server:** ZIPs mix all accounts' clips, and
+`privacy.html` promises deletion after 30 days. Both need settling first.
+
 ## Object detection
 
 Every enabled camera is sampled for one frame at a configurable interval
@@ -200,6 +237,11 @@ from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
 - **Never send camera passwords to the browser.** `publicCamera()` is the only
   shape the API returns. A blank Reolink password on edit keeps the stored one,
   and `****` in a generic URL keeps the stored password.
+- **A stream URL is stored exactly as typed.** It goes to ffmpeg as one
+  argument, so a password may contain punctuation (`!`, `@`, `%`, `*`, …).
+  `checkStreamUrl` only rejects control characters and text the URL parser
+  cannot read; `maskUrl`/`unmask` in `cameras.js` work on the raw text so
+  masking never re-encodes or exposes the password.
 - **CSP is strict:** no inline `<script>`, no inline `style=""` attributes, no
   CDNs. Put styles in `style.css` and scripts in `.js` files.
 - **Spawn ffmpeg with an argument array, never a shell string.** URLs come

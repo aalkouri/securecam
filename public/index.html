@@ -143,6 +143,7 @@
         <span class="quality" id="focus-quality"></span>
         <button id="focus-sound" class="hidden" title="Turn sound on or off"></button>
         <button id="focus-hd" title="Switch quality">HD</button>
+        <button id="card-btn" class="hidden" aria-expanded="false" title="SD card recordings and zoom">Card</button>
         <button id="focus-fullscreen" title="Fullscreen">⛶</button>
         <button id="focus-close" title="Close (Esc)">✕</button>
       </div>
@@ -152,6 +153,40 @@
       <button id="focus-zone" class="focus-zone-btn" title="Modify detection zones for this camera">Modify Zone</button>
       <div class="focus-note hidden" id="focus-note"></div>
     </div>
+    <aside id="card-panel" class="card-panel hidden" aria-label="SD card and camera controls">
+      <p id="card-note" class="card-note" role="status"></p>
+      <div id="card-zoom-box">
+        <label for="card-zoom">Zoom</label>
+        <input type="range" id="card-zoom" step="1">
+      </div>
+      <button type="button" id="card-snap">Save a snapshot</button>
+      <h3>Recordings</h3>
+      <div class="card-days">
+        <button type="button" id="card-prev" aria-label="Previous day">‹</button>
+        <input type="date" id="card-date" aria-label="Day">
+        <button type="button" id="card-next" aria-label="Next day">›</button>
+      </div>
+      <div id="card-timeline" class="card-timeline"></div>
+      <div class="card-scale" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
+      <div id="card-list" class="card-list"></div>
+      <div id="card-recording">
+        <h3>Motion recording</h3>
+        <label class="check"><input type="checkbox" id="card-rec-on"> Record to the card</label>
+        <div class="card-hours">
+          <label for="card-rec-from">From hour</label>
+          <input type="number" id="card-rec-from" min="0" max="23">
+          <label for="card-rec-to">to</label>
+          <input type="number" id="card-rec-to" min="1" max="24">
+          <button type="button" id="card-rec-save">Save</button>
+        </div>
+        <p id="card-rec-note" class="hint"></p>
+      </div>
+      <div id="card-storage-box">
+        <h3>SD card</h3>
+        <p id="card-storage" class="hint"></p>
+        <button type="button" class="danger" id="card-format">Erase card…</button>
+      </div>
+    </aside>
   </div>
 
   <!-- Two-step first-run guide: building, then room. Finishing drops the user
@@ -224,29 +259,43 @@
       </select>
 
       <div id="fields-reolink">
-        <div class="row-2">
-          <div>
-            <label for="cam-host">IP address</label>
-            <input type="text" id="cam-host" placeholder="192.168.1.50" autocomplete="off">
+        <label for="cam-host">Camera IP or hostname</label>
+        <input type="text" id="cam-host" placeholder="192.168.1.50 or mycamera.example.com" autocomplete="off">
+        <label for="cam-password">Password</label>
+        <input type="password" id="cam-password" autocomplete="new-password">
+        <button type="button" id="cam-advanced-toggle" class="linkish">Advanced options ▸</button>
+        <div id="cam-advanced" class="hidden">
+          <div class="row-2">
+            <div>
+              <label for="cam-port">RTSP port</label>
+              <input type="text" id="cam-port" inputmode="numeric" placeholder="554">
+            </div>
+            <div>
+              <label for="cam-username">Username</label>
+              <input type="text" id="cam-username" placeholder="admin" autocomplete="off" pattern="[A-Za-z0-9]*" title="Letters and numbers only">
+            </div>
           </div>
-          <div>
-            <label for="cam-port">RTSP port</label>
-            <input type="text" id="cam-port" inputmode="numeric" placeholder="554">
-          </div>
-        </div>
-        <div class="row-2">
-          <div>
-            <label for="cam-username">Username</label>
-            <input type="text" id="cam-username" placeholder="admin" autocomplete="off" pattern="[A-Za-z0-9]*" title="Letters and numbers only">
-          </div>
-          <div>
-            <label for="cam-password">Password</label>
-            <input type="password" id="cam-password" autocomplete="new-password">
-          </div>
+          <label for="cam-api-port">Card access port (SD recordings and zoom)</label>
+          <input type="text" id="cam-api-port" inputmode="numeric" placeholder="Blank = off. The camera's HTTPS port is 443">
+          <label class="check"><input type="checkbox" id="cam-api-secure" checked> Encrypted (HTTPS)</label>
+          <div class="hint">Turn on HTTPS in the Reolink app's Server Settings. Only untick Encrypted on your own
+            home network: over the internet, plain HTTP exposes the camera's password.</div>
         </div>
         <div class="hint">Turn on RTSP first in the Reolink app: Settings → Network → Advanced → Port Settings.
           Find the IP address in the app under Device Info or in your router's device list.
-          To add a built-in test camera, enter a <code>test://…</code> address here; no username or password is needed.</div>
+          To add a built-in test camera, use the <em>Other</em> type below.</div>
+        <details id="cam-help" class="help-box">
+          <summary>Need help? Port forwarding &amp; DDNS setup</summary>
+          <ol>
+            <li>Power on the camera and connect it to your router.</li>
+            <li>Find its IP in the Reolink app (Device Info) or your router's device list.</li>
+            <li>Reserve that IP in your router (DHCP reservation) so it never changes.</li>
+            <li>Forward port 554 (TCP) from your router to the camera's IP.</li>
+            <li>If your public IP changes, set up a free DDNS name (e.g. TP-Link DDNS) and use that name here.</li>
+            <li>Make sure RTSP is enabled on the camera (Reolink app → Network → Advanced → Port Settings).</li>
+          </ol>
+          <p class="hint">Typing a LAN IP (like 192.168.x.x) only works from inside your network. From a hosted server, use your public IP or DDNS name.</p>
+        </details>
       </div>
 
       <div id="fields-generic" class="hidden">
@@ -389,5 +438,6 @@
   <script src="/vendor/hls.js/hls.min.js"></script>
   <script src="/object-details.js"></script>
   <script src="/app.js"></script>
+  <script src="/card.js"></script>
 </body>
 </html>

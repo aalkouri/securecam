@@ -326,10 +326,10 @@ class StreamManager {
 
 // Turn common ffmpeg failures into something a person can act on.
 export function friendly(msg) {
-  if (/-138|timed out|Connection timed out/i.test(msg)) return 'Connection timed out — check the IP address and that the camera is on.';
-  if (/refused/i.test(msg)) return 'Connection refused — check the port and that RTSP is enabled on the camera.';
-  if (/401|Unauthorized/i.test(msg)) return 'Camera rejected the username or password.';
-  if (/404|Not Found/i.test(msg)) return 'Stream path not found — check the path after the port in the URL.';
+  if (/401|Unauthorized/i.test(msg)) return 'Wrong password for this camera.';
+  if (/refused/i.test(msg)) return 'The camera isn\'t reachable from the internet. Your router may need port 554 forwarded to it.';
+  if (/-138|timed out|Connection timed out/i.test(msg)) return 'Can\'t reach a camera at that address. Check the IP and that the camera is powered on.';
+  if (/404|Not Found/i.test(msg)) return 'Stream path not found — check the advanced stream path.';
   return msg;
 }
 

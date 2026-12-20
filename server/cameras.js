@@ -68,11 +68,29 @@ export function migrateTestCameraUrls(cameras) {
 }
 const HOST_RE = /^[a-zA-Z0-9.-]{1,253}$/;
 // Names accept the characters people actually use for rooms and cameras.
-// Passwords are deliberately not filtered. URLs only accept standard URL
-// syntax, which still allows rtsp://, test:// and clip:// addresses.
+// Passwords are deliberately not filtered, and neither is the stream URL:
+// it is handed to ffmpeg as a separate argument (never a shell string), so
+// punctuation such as "!" in a password is safe. Only control characters,
+// which cannot belong in a one-line URL, are refused.
 const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9 -]*$/;
 const SAFE_USERNAME_RE = /^[a-zA-Z0-9]{1,64}$/;
-const SAFE_URL_RE = /^[a-zA-Z0-9._~:/?#@&=+$,%-]+$/;
+const UNSAFE_URL_CHARS = /[\u0000-\u001f\u007f]/;
+
+// Check the scheme and that the URL really parses (so a password can never be
+// mistaken for the host). The URL is stored exactly as typed, not rebuilt.
+function checkStreamUrl(url, label = 'Stream URL') {
+  if (UNSAFE_URL_CHARS.test(url)) {
+    throw new Error(`${label} must be a single line without control characters`);
+  }
+  if (!URL_SCHEMES.test(url)) {
+    throw new Error(`${label} must start with rtsp://, rtsps://, http(s)://, clip:// or test://`);
+  }
+  try {
+    new URL(url);
+  } catch {
+    throw new Error(`${label} is not a valid URL, e.g. rtsp://user:password@192.168.1.50:554/stream1`);
+  }
+}
 
 function safeName(value, label, max) {
   const name = str(value, max);
@@ -110,28 +128,43 @@ export function hdUrl(cam) {
   return sub ? main : null;
 }
 
+// Split a camera URL into its raw parts without normalising it. Passwords may
+// contain punctuation that a URL parser would percent-encode, so masking and
+// restoring work on the stored text itself. Returns null when the URL has no
+// "scheme://" part; userinfo/password are null when there is no user part.
+function splitUserinfo(url) {
+  const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)(.*)$/i.exec(url);
+  if (!match) return null;
+  const authority = match[2];
+  const at = authority.lastIndexOf('@');
+  if (at === -1) return { scheme: match[1], userinfo: null, password: null, host: authority, rest: match[3] };
+  const userinfo = authority.slice(0, at);
+  const colon = userinfo.indexOf(':');
+  return {
+    scheme: match[1],
+    userinfo,
+    user: colon === -1 ? userinfo : userinfo.slice(0, colon),
+    password: colon === -1 ? null : userinfo.slice(colon + 1),
+    host: authority.slice(at),
+    rest: match[3],
+  };
+}
+
 function maskUrl(url) {
   if (!url) return '';
-  try {
-    const u = new URL(url);
-    if (u.password) u.password = '****';
-    return u.toString();
-  } catch {
-    return url;
-  }
+  const parts = splitUserinfo(url);
+  if (!parts || !parts.userinfo || parts.password === null) return url;
+  return `${parts.scheme}${parts.user}:****${parts.host}${parts.rest}`;
 }
 
 // Keep the stored password when the user left the masked placeholder in place.
 function unmask(nextUrl, oldUrl) {
-  if (!nextUrl || !oldUrl || !nextUrl.includes(':****@')) return nextUrl;
-  try {
-    const next = new URL(nextUrl);
-    const old = new URL(oldUrl);
-    if (next.password === '****') next.password = old.password;
-    return next.toString();
-  } catch {
-    return nextUrl;
-  }
+  if (!nextUrl || !oldUrl) return nextUrl;
+  const next = splitUserinfo(nextUrl);
+  if (!next || next.password !== '****') return nextUrl;
+  const old = splitUserinfo(oldUrl);
+  if (!old || old.password === null) return nextUrl;
+  return `${next.scheme}${next.user}:${old.password}${next.host}${next.rest}`;
 }
 
 function str(v, max = 512) {
@@ -164,12 +197,19 @@ export function validateCamera(body, existing) {
     let password = typeof body.password === 'string' ? body.password : '';
     if (!password && existing?.type === 'reolink') password = existing.password;
     if (!password) throw new Error('Password is required');
-    return { name, type, enabled, host, port, username, password };
+    // Card access (SD recordings, zoom) uses the camera's web port. Blank
+    // means off, so the password is never sent to a port nobody chose.
+    const rawApiPort = body.apiPort === undefined ? existing?.apiPort : body.apiPort;
+    const apiPort = rawApiPort ? Number(rawApiPort) : null;
+    if (apiPort !== null && (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535)) {
+      throw new Error('Card access port must be between 1 and 65535');
+    }
+    const apiSecure = (body.apiSecure === undefined ? existing?.apiSecure : body.apiSecure) !== false;
+    return { name, type, enabled, host, port, username, password, apiPort, apiSecure };
   }
 
   const url = unmask(str(body.url), existing?.url);
-  if (!SAFE_URL_RE.test(url)) throw new Error('Stream URL contains unsupported characters');
-  if (!URL_SCHEMES.test(url)) throw new Error('Stream URL must start with rtsp://, rtsps://, http(s)://, clip:// or test://');
+  checkStreamUrl(url);
   if (isTest(url)) {
     const file = testClipPath(url);
     if (file && !fs.existsSync(file)) {
@@ -184,7 +224,7 @@ export function validateCamera(body, existing) {
   // omits it, while still letting older API clients clear it explicitly.
   const subUrlValue = body.subUrl === undefined ? existing?.subUrl || '' : str(body.subUrl);
   const subUrl = unmask(subUrlValue, existing?.subUrl) || null;
-  if (subUrl && !URL_SCHEMES.test(subUrl)) throw new Error('Low-res URL must start with rtsp://, rtsps://, http(s)://');
+  if (subUrl) checkStreamUrl(subUrl, 'Low-res URL');
   return { name, type, enabled, url, subUrl };
 }
 
@@ -198,7 +238,14 @@ export function publicCamera(cam, extra = {}) {
     ...extra,
   };
   if (base.type === 'reolink') {
-    return { ...base, host: cam.host, port: cam.port || 554, username: cam.username };
+    return {
+      ...base,
+      host: cam.host,
+      port: cam.port || 554,
+      username: cam.username,
+      apiPort: cam.apiPort || null,
+      apiSecure: cam.apiSecure !== false,
+    };
   }
   return { ...base, url: maskUrl(cam.url), subUrl: maskUrl(cam.subUrl) };
 }

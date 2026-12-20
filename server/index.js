@@ -17,6 +17,7 @@ import { streams, STREAM_DIR, probe } from './streams.js';
 import { validateCamera, publicCamera, gridUrl, hdUrl, migrateTestCameraUrls } from './cameras.js';
 import { detection } from './detection.js';
 import { ALERT_CLIP_DIR, removeAlertClip, cleanOrphanClips } from './clips.js';
+import { registerCardRoutes } from './card.js';
 import { startArchiveJob, listArchives, extractArchive, archiveClipPath } from './archives.js';
 import {
   SNAPSHOT_DIR, setSetting, listObjects, getObject, renameObject, deleteObject,
@@ -332,6 +333,9 @@ app.post('/api/cameras/:id/hd', async (req, res) => {
   const { lastError } = streams.status(cam.id, variant);
   res.status(504).json({ error: lastError || 'HD stream took too long to start' });
 });
+
+// ---------- SD card and camera controls ----------
+registerCardRoutes(app, findCamera);
 
 // ---------- zones ----------
 app.get('/api/cameras/:id/zones', (req, res) => {

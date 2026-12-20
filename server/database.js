@@ -1487,11 +1487,8 @@ export function saveArchive(date, zipName, byteSize, clips) {
   }
 }
 
-export function pruneOldArchives(cutoffDate) {
-  const zips = db.prepare('SELECT zip_name AS zipName FROM alert_archives WHERE date < ?')
-    .all(cutoffDate).map((row) => row.zipName);
-  const archives = db.prepare('DELETE FROM alert_archives WHERE date < ?').run(cutoffDate).changes;
-  return { archives, zips };
+export function deleteArchive(date) {
+  return db.prepare('DELETE FROM alert_archives WHERE date = ?').run(date).changes;
 }
 
 const OWNED = 'object_id IN (SELECT id FROM objects WHERE owner_id = ?)';

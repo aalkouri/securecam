@@ -9,7 +9,8 @@
 //     "contactEmail": "privacy@example.com",
 //     "allowSignup": true,
 //     "restrictCameraHosts": true,
-//     "maxCamerasPerUser": 4
+//     "maxCamerasPerUser": 4,
+//     "archiveRemote": "gdrive:SecureCam"
 //   }
 import { readJson } from './store.js';
 import fs from 'node:fs';
@@ -56,6 +57,9 @@ export const config = {
   // Public deployments: accounts other than the admin may not point a camera at
   // this machine or its private network, or at files on its disk.
   restrictCameraHosts: flag(env.RESTRICT_CAMERA_HOSTS, file.restrictCameraHosts, false),
+  // rclone destination for alert archives older than 30 days. Without it they
+  // are deleted at that age; with it, only once the copy there is verified.
+  archiveRemote: String(env.ARCHIVE_REMOTE || file.archiveRemote || '').trim(),
   // 0 = no limit. The admin is never limited.
   maxCamerasPerUser: Number(env.MAX_CAMERAS_PER_USER || file.maxCamerasPerUser || 0),
 };

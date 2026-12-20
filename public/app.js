@@ -17,6 +17,17 @@ function validPlainName(value) {
   return /^[A-Za-z0-9][A-Za-z0-9 -]*$/.test(String(value).trim());
 }
 
+function validStreamUrl(value) {
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+  if (!/^(rtsp|rtsps|http|https|test|clip):\/\//i.test(value)) return false;
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function validateCameraInput(payload) {
   if (!validPlainName(payload.name)) {
     throw new Error('Camera name may only use letters, numbers, spaces and hyphens');
@@ -34,8 +45,8 @@ function validateCameraInput(payload) {
     if (!/^[A-Za-z0-9]+$/.test(payload.username.trim())) {
       throw new Error('Username may only use letters and numbers');
     }
-  } else if (payload.url && !/^[A-Za-z0-9._~:/?#@&=+$,%-]+$/.test(payload.url.trim())) {
-    throw new Error('Stream URL contains unsupported characters');
+  } else if (payload.url && !validStreamUrl(payload.url.trim())) {
+    throw new Error('Enter a complete stream URL, e.g. rtsp://user:password@192.168.1.50:554/stream1');
   }
 }
 
@@ -382,6 +393,7 @@ function openFocus(camera) {
   focus.name.textContent = camera.name;
   focus.el.classList.remove('hidden');
   document.body.classList.add('no-scroll');
+  cardCameraChanged(camera);
   loadFocusStream();
 }
 
@@ -390,6 +402,7 @@ function closeFocus() {
   focus.player?.();
   focus.player = null;
   focus.camera = null;
+  cardCameraChanged(null);
   focus.el.classList.add('hidden');
   document.body.classList.remove('no-scroll');
   if (document.fullscreenElement) document.exitFullscreen();
@@ -551,6 +564,15 @@ function showTypeFields() {
   field('fields-generic').classList.toggle('hidden', type !== 'generic');
 }
 field('cam-type').addEventListener('change', showTypeFields);
+
+const advancedToggle = document.getElementById('cam-advanced-toggle');
+if (advancedToggle) {
+  advancedToggle.addEventListener('click', () => {
+    const adv = document.getElementById('cam-advanced');
+    const open = adv.classList.toggle('hidden') === false;
+    advancedToggle.textContent = open ? 'Advanced options ▾' : 'Advanced options ▸';
+  });
+}
 
 async function loadPlacements() {
   const data = await api('/api/placements');
@@ -1819,11 +1841,20 @@ async function openDialog(camera, placement = {}) {
   field('cam-password').value = '';
   field('cam-password').placeholder = camera?.type === 'reolink' ? 'Leave blank to keep current' : '';
   field('cam-url').value = camera?.url || '';
+  field('cam-api-port').value = camera?.apiPort || '';
+  field('cam-api-secure').checked = camera?.apiSecure !== false;
   const sampleUrl = camera?.url || '';
   field('cam-sample').value = sampleUrl && [...field('cam-sample').options]
     .some((option) => option.value === sampleUrl) ? sampleUrl : '';
   field('cam-enabled').checked = camera ? camera.enabled : true;
   showTypeFields();
+  const adv = document.getElementById('cam-advanced');
+  const toggle = document.getElementById('cam-advanced-toggle');
+  if (adv && toggle) {
+    const showAdv = Boolean(camera && (camera.apiPort || camera.port && camera.port !== 554 || camera.username && camera.username !== 'admin'));
+    adv.classList.toggle('hidden', !showAdv);
+    toggle.textContent = showAdv ? 'Advanced options ▾' : 'Advanced options ▸';
+  }
   dialog.showModal();
 }
 
@@ -1834,19 +1865,26 @@ function formPayload() {
   const fixed = Boolean(dialogPlacement?.fixed);
   const outside = fixed ? dialogPlacement.outside : roomId === OUTSIDE_ROOM;
   const creatingRoom = !outside && (creatingBuilding || roomId === '__new__');
+  let host = field('cam-host').value.trim();
+  if (host.includes('://')) host = host.split('://').pop();
+  host = host.split("/")[0].split(":")[0].trim();
+  const rawName = field('cam-name').value.trim();
+  const name = rawName || `Camera ${cameras.length + (editingId ? 0 : 1)}`;
   return {
     id: editingId || undefined,
-    name: field('cam-name').value,
+    name,
     type: field('cam-type').value,
     outside,
     buildingId: fixed ? dialogPlacement.buildingId : (creatingBuilding ? '' : buildingId),
     roomId: fixed ? dialogPlacement.roomId : (outside || creatingRoom ? '' : roomId),
     newBuilding: !fixed && creatingBuilding ? field('cam-new-building').value.trim() : '',
     newRoom: !fixed && creatingRoom ? field('cam-new-room').value.trim() : '',
-    host: field('cam-host').value,
-    port: field('cam-port').value,
-    username: field('cam-username').value,
+    host,
+    port: field('cam-port').value || '554',
+    username: field('cam-username').value.trim() || 'admin',
     password: field('cam-password').value,
+    apiPort: field('cam-api-port').value.trim(),
+    apiSecure: field('cam-api-secure').checked,
     url: field('cam-url').value,
     enabled: field('cam-enabled').checked,
   };
@@ -1872,12 +1910,16 @@ field('cam-test').addEventListener('click', async () => {
     validateCameraInput(payload);
     const { grid: g, hd } = await api('/api/cameras/test', { method: 'POST', body: JSON.stringify(payload) });
     const lines = [describeStream(hd ? 'Grid (low-res)' : 'Stream', g), describeStream('Full view (HD)', hd)].filter(Boolean);
-    const ok = lines.every((l) => l.ok);
+    const ok = lines.length ? lines.some((l) => l.ok) : false;
     if (ok && lines.some((l) => l.codec === 'hevc') && !PLAYS_HEVC) {
       lines.push({ ok: true, text: 'This browser can\'t play H.265, so the server will convert HD to H.264 (uses more CPU).' });
     }
     testResult.className = `test-result ${ok ? 'ok' : 'bad'}`;
     testResult.textContent = `${ok ? '✓ Connected' : '✗ Problem found'}\n${lines.map((l) => l.text).join('\n')}`;
+    if (!ok) {
+      const help = document.getElementById('cam-help');
+      if (help) help.open = true;
+    }
   } catch (err) {
     testResult.className = 'test-result bad';
     testResult.textContent = `✗ ${err.message}`;
@@ -2211,6 +2253,12 @@ function accountOptions(accounts = [], withPrompt = false) {
 // is fetched or shown until they choose who to view.
 function applyAccountState(me) {
   accountState = me;
+  // "Other" (generic RTSP/clip/test cameras) is an admin-only camera type.
+  const otherOption = document.querySelector('#cam-type option[value="generic"]');
+  if (otherOption) {
+    otherOption.hidden = !me.isAdmin;
+    otherOption.style.display = me.isAdmin ? '' : 'none';
+  }
   if (!me.isAdmin) {
     accountSwitcher.classList.add('hidden');
     document.body.classList.remove('admin-picking');

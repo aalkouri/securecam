@@ -6,9 +6,10 @@ import path from 'node:path';
 import AdmZip from 'adm-zip';
 import { DATA_DIR } from './store.js';
 import { ALERT_CLIP_DIR } from './clips.js';
+import { offsiteEnabled, moveOffsite } from './offsite.js';
 import {
   getUnarchivedClips, getArchive, getArchiveClips, listArchives,
-  saveArchive, pruneOldArchives,
+  saveArchive, deleteArchive,
 } from './database.js';
 
 export const ARCHIVE_DIR = path.join(DATA_DIR, 'alert-archives');
@@ -123,20 +124,29 @@ export function archivePendingDays() {
   return result;
 }
 
-export function pruneArchives() {
+// Days older than 30 days leave this server. With a remote configured they are
+// moved there, and a day whose copy cannot be verified stays for the next run.
+export async function pruneArchives() {
   fs.mkdirSync(ARCHIVE_DIR, { recursive: true });
-  fs.mkdirSync(ARCHIVE_CACHE_DIR, { recursive: true });
   const cutoff = localDateKey(Date.now() - ARCHIVE_RETENTION_MS);
-  const result = { archives: 0, zips: 0 };
-  if (!cutoff) return result;
-  const expired = pruneOldArchives(cutoff);
-  for (const zip of expired.zips) fs.rmSync(path.join(ARCHIVE_DIR, zip), { force: true });
-  for (const name of fs.readdirSync(ARCHIVE_CACHE_DIR, { withFileTypes: true })) {
-    if (!name.isDirectory() || !SAFE_DATE.test(name.name) || name.name >= cutoff) continue;
-    fs.rmSync(path.join(ARCHIVE_CACHE_DIR, name.name), { recursive: true, force: true });
+  const result = { archives: 0, moved: 0, failed: 0 };
+  for (const { date, zipName } of listArchives().filter((a) => a.date < cutoff)) {
+    const zipPath = path.join(ARCHIVE_DIR, zipName);
+    if (offsiteEnabled && fs.existsSync(zipPath)) {
+      try {
+        await moveOffsite({ zipPath, date, clips: getArchiveClips(date) });
+        result.moved += 1;
+      } catch (err) {
+        result.failed += 1;
+        console.warn(`Alert archive ${date} kept here, moving it failed: ${err.message}`);
+        continue;
+      }
+    }
+    fs.rmSync(zipPath, { force: true });
+    fs.rmSync(path.join(ARCHIVE_CACHE_DIR, date), { recursive: true, force: true });
+    deleteArchive(date);
+    result.archives += 1;
   }
-  result.archives = expired.archives;
-  result.zips = expired.zips.length;
   return result;
 }
 
@@ -155,12 +165,12 @@ export function cleanArchiveCache() {
   }
 }
 
-export function runArchiveCycle() {
+export async function runArchiveCycle() {
   const archived = archivePendingDays();
-  const pruned = pruneArchives();
+  const pruned = await pruneArchives();
   cleanArchiveCache();
   if (pruned.archives) {
-    console.log(`Alert archives: expired ${pruned.archives} day${pruned.archives === 1 ? '' : 's'} older than 30 days`);
+    console.log(`Alert archives: ${pruned.archives} day${pruned.archives === 1 ? '' : 's'} older than 30 days removed, ${pruned.moved} of them moved to the remote`);
   }
   return { archived, pruned };
 }
@@ -169,8 +179,8 @@ function scheduleNextRun() {
   const now = new Date();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
   const target = midnight.getTime() + MIDNIGHT_DELAY_MS;
-  const timer = setTimeout(() => {
-    try { runArchiveCycle(); } catch (err) { console.warn(`Alert archive job failed: ${err.message}`); }
+  const timer = setTimeout(async () => {
+    try { await runArchiveCycle(); } catch (err) { console.warn(`Alert archive job failed: ${err.message}`); }
     scheduleNextRun();
   }, Math.max(1000, target - now.getTime()));
   timer.unref();
@@ -181,8 +191,10 @@ export function startArchiveJob() {
   fs.mkdirSync(ARCHIVE_CACHE_DIR, { recursive: true });
   cleanArchiveCache();
   // Catch up on days missed while the server was off, then run nightly.
-  try { runArchiveCycle(); } catch (err) { console.warn(`Alert archive startup pass failed: ${err.message}`); }
-  scheduleNextRun();
+  // The nightly timer starts afterwards, so two runs never overlap.
+  runArchiveCycle()
+    .catch((err) => console.warn(`Alert archive startup pass failed: ${err.message}`))
+    .finally(scheduleNextRun);
 }
 
 function ensureExtracted(date) {
