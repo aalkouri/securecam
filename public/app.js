@@ -74,8 +74,6 @@ let selectedCameraId = '';
 const feedKey = () => `securecam.feed.${accountState?.viewingId ?? 'current'}`;
 
 // Admin account switching.
-const accountSwitcher = document.getElementById('account-switcher');
-const accountSelect = document.getElementById('account-select');
 const adminPicker = document.getElementById('admin-picker');
 const adminPickerSelect = document.getElementById('admin-picker-select');
 let accountState = null;
@@ -2241,14 +2239,6 @@ async function pollAlerts() {
 }
 
 // ---------- admin account switching ----------
-function accountOptions(accounts = [], withPrompt = false) {
-  const prompt = withPrompt ? ['<option value="">Choose an account…</option>'] : [];
-  return prompt.concat(accounts.map((account) => {
-    const suffix = account.role === 'admin' ? ' (admin)' : '';
-    return `<option value="${account.id}">${esc(account.name)}${suffix}</option>`;
-  })).join('');
-}
-
 // Returns false while an admin is at the account picker, so no customer data
 // is fetched or shown until they choose who to view.
 function applyAccountState(me) {
@@ -2260,40 +2250,23 @@ function applyAccountState(me) {
     otherOption.style.display = me.isAdmin ? '' : 'none';
   }
   if (!me.isAdmin) {
-    accountSwitcher.classList.add('hidden');
     document.body.classList.remove('admin-picking');
     adminPicker.classList.add('hidden');
     return true;
   }
-  accountSelect.innerHTML = accountOptions(me.accounts, true);
-  adminPickerSelect.innerHTML = accountOptions(me.accounts, true);
-  const chosen = me.viewingAsSelf ? '' : String(me.viewingId);
-  accountSelect.value = chosen;
-  adminPickerSelect.value = chosen;
-  accountSwitcher.classList.remove('hidden');
+  accountBar.show(me, { prompt: me.viewingAsSelf });
+  accountBar.fill(adminPickerSelect, me.accounts, '', true);
   document.body.classList.toggle('admin-picking', me.viewingAsSelf);
   adminPicker.classList.toggle('hidden', !me.viewingAsSelf);
   return !me.viewingAsSelf;
 }
 
-async function viewAccount(userId) {
-  if (!accountState?.isAdmin) return;
-  try {
-    await api('/api/accounts/view', { method: 'PUT', body: JSON.stringify({ userId }) });
-  } catch (err) {
-    await showNotice(err.message);
-    return;
-  }
-  location.reload();
-}
-
-accountSelect.addEventListener('change', () => viewAccount(accountSelect.value));
 document.getElementById('admin-picker-open').addEventListener('click', () => {
   if (!adminPickerSelect.value) {
     adminPickerSelect.focus();
     return;
   }
-  viewAccount(adminPickerSelect.value);
+  accountBar.view(adminPickerSelect.value).catch((err) => showNotice(err.message));
 });
 
 const dashboardActive = () => !document.body.classList.contains('admin-picking');

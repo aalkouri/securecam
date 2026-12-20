@@ -200,6 +200,7 @@ function populateHeaderBuilding() {
 
 async function setupHeader() {
   const me = await api('/api/me');
+  accountBar.show(me);
   const userMenu = $('user-menu');
   if (userMenu) {
     userMenu.innerHTML = `<option value="" selected>${esc(me.user)}</option><option value="signout">Sign out</option>`;

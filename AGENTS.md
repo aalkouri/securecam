@@ -59,6 +59,9 @@ query:
   first boot and keeps its username sign-in. Cameras and objects from before
   belong to it. Only the admin changes server-wide settings (`requireAdmin`).
 - `requireAuth` puts the account on `req.user` (`id`, `role`, `name`).
+- The admin's "Viewing account" bar is on every signed-in page. It comes from
+  `public/account-bar.js`: a new page loads that script and calls
+  `accountBar.show(me)` with the reply of `/api/me`.
 - Cameras carry `ownerId`. In routes use `ownCameras(req)` / `findCamera(id, req)`,
   never `getCameras()` directly. `/streams/<cameraId>_<variant>/` checks the
   owner too.

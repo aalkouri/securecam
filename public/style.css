@@ -103,6 +103,7 @@ header .actions { flex-wrap: wrap; min-width: 0; }
   #alerts-wrap { grid-area: alerts; }
   header .detection-button { grid-area: detect; }
   #add-btn { grid-area: add; }
+  header #zone-back { grid-area: user; justify-self: end; padding: 8px 12px; }
   /* Only one camera is shown at a time on a phone, so the column chooser goes. */
   header .layout-toggle { display: none; }
   header button, header .detection-button {

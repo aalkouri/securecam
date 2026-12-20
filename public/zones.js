@@ -285,6 +285,8 @@ window.addEventListener('resize', resizeCanvas);
 (async () => {
   if (!cameraId) { location.replace('/'); return; }
   try {
+    // The camera belongs to the account being viewed, so switching leaves this page.
+    accountBar.show(await api('/api/me'), { goTo: '/' });
     const cameras = await api('/api/cameras');
     camera = cameras.find((c) => c.id === cameraId);
     if (!camera) throw new Error('Camera not found');
