@@ -117,7 +117,8 @@ The browser reports H.265 support (`MediaSource.isTypeSupported`) to
 `POST /api/cameras/:id/hd`. Every fetch under `/streams/<key>/` marks that
 stream as watched, and HD variants idle for 30s are stopped. Codecs are found
 with ffprobe and cached per URL. `test://demo` is a synthetic camera (H.264
-grid, H.265 HD) for testing without hardware.
+grid, H.265 HD) for testing without hardware. The camera form deliberately
+does not offer the `test://` feeds (the owner's decision); type the address.
 
 `clip://<filename>` plays a recorded video from `data/clips/` on a loop as if
 it were a live camera (grid: shrunk to 640 wide; HD: the file passed through).

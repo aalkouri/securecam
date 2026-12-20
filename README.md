@@ -128,8 +128,8 @@ the grid is always silent.
 
 ## Test cameras
 
-Choose *Other*, then pick **Built-in test camera** to add a sample feed without
-any hardware. The available short URLs are:
+For development without hardware, an admin can choose *Other* and type one of
+these addresses as the stream URL. The form does not list them:
 
 | Feed | Stream URL |
 | --- | --- |
@@ -143,7 +143,7 @@ any hardware. The available short URLs are:
 You can paste any of these addresses into the **IP address** field as well;
 SecureCam saves them as test cameras and no username or password is needed.
 
-The five video feeds loop files from `data/clips/`. Existing installations that
+The five video feeds loop files from `data/clips/`, which must be there first. Existing installations that
 used `clip://…` URLs are migrated to these `test://` aliases automatically.
 
 You can still loop another recorded video by putting it in `data/clips/` and
