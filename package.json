@@ -4,7 +4,7 @@
   "description": "",
   "main": "server/index.js",
   "scripts": {
-    "test": "node --test test/card.test.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
     "start": "node --env-file-if-exists=.env server/index.js",
     "dev": "node --env-file-if-exists=.env --watch server/index.js",
     "restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart.ps1"

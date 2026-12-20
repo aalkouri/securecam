@@ -7,9 +7,10 @@ import { gridUrl, isTest, mediaClipPath } from './cameras.js';
 import { detect, loadModels, modelStatus } from './detector.js';
 import {
   MIN_SIGHTINGS, getSetting, setSetting, findMatch, findReviewCandidate,
-  createObject, updateObjectSignature, recordSighting, saveSnapshot,
+  getObject, listLastSeen, createObject, updateObjectSignature, recordSighting, saveSnapshot,
   removeSnapshotIfUnreferenced, setAlertClip, counts, listZones,
 } from './database.js';
+import { ParkedVehicles, isVehicle, CONTINUOUS_MS } from './parked.js';
 import { ALERT_CLIP_DIR, recordAlertClip, removeAlertClip } from './clips.js';
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
@@ -90,7 +91,7 @@ function captureFrame(camera) {
   });
 }
 
-class DetectionLoop {
+export class DetectionLoop {
   constructor() {
     this.timer = null;
     this.busy = false;
@@ -98,9 +99,10 @@ class DetectionLoop {
     this.lastError = null;
     this.processed = 0;
     this.detections = 0;
-    // camera:object keys seen on the previous scan, used to tell a still-visible
+    // Objects seen on each camera's previous scan, used to tell a still-visible
     // object from a genuine re-arrival.
-    this.present = new Set();
+    this.present = new Map();
+    this.parked = new ParkedVehicles(listLastSeen);
   }
 
   get enabled() {
@@ -164,36 +166,43 @@ class DetectionLoop {
       this.busy = false;
       return;
     }
-    const previouslyPresent = this.present;
-    const nowPresent = new Set();
     try {
-      const gap = getSetting('detection.sightingGapMs', 60_000);
-      const cooldown = getSetting('detection.alertCooldownMs', 300_000);
       for (const camera of getCameras().filter((c) => c.enabled)) {
         try {
           const frame = await captureFrame(camera);
           this.processed += 1;
-          const found = await detect(frame);
-          for (const item of found) {
-            this.detections += 1;
-            await this.save(camera, item, gap, cooldown, previouslyPresent, nowPresent);
-          }
+          await this.saveAll(camera, await detect(frame));
         } catch (err) {
           console.warn(`Detection failed for ${camera.name}: ${err.message}`);
         }
       }
     } finally {
-      this.present = nowPresent;
       this.busy = false;
     }
   }
 
-  async save(camera, item, gap, cooldown, previouslyPresent, nowPresent) {
+  // Store everything found in one frame of one camera.
+  async saveAll(camera, found, now = Date.now()) {
+    const last = this.present.get(camera.id);
+    const before = last && now - last.at <= CONTINUOUS_MS ? last.ids : new Set();
+    const present = new Set();
+    this.present.set(camera.id, { at: now, ids: present });
+    this.parked.beginScan(camera.id, now);
+    for (const item of found) {
+      this.detections += 1;
+      await this.save(camera, item, now, before, present);
+    }
+  }
+
+  async save(camera, item, now, before, present) {
     // Cameras from before accounts get an owner at boot (index.js); the
     // fallback only covers a camera file edited by hand.
     const owner = camera.ownerId ?? 1;
-    const match = findMatch(owner, item.kind, item.embedding, item.fingerprint);
-    const seenAt = new Date().toISOString();
+    const seenAt = new Date(now).toISOString();
+    // A parked vehicle is known by its place; everything else by its looks.
+    const spot = isVehicle(item.kind) ? this.parked.match(camera.id, item, now) : null;
+    const standing = spot && getObject(spot.objectId, owner);
+    const match = standing ? { object: standing } : findMatch(owner, item.kind, item.embedding, item.fingerprint);
     // A weak face match to an already-named person becomes a fresh object so it
     // appears on the Detections page again instead of being silently absorbed.
     const candidate = match ? null : findReviewCandidate(owner, item.kind, item.embedding, item.fingerprint);
@@ -203,9 +212,9 @@ class DetectionLoop {
         ? { objectId: candidate.object.id, score: candidate.score }
         : null);
     if (match) updateObjectSignature(object.id, item.embedding, item.fingerprint, seenAt);
-    const key = `${camera.id}:${object.id}`;
-    const wasPresent = previouslyPresent.has(key);
-    nowPresent.add(key);
+    const wasPresent = before.has(object.id) || Boolean(standing && spot.stayed);
+    present.add(object.id);
+    if (isVehicle(item.kind)) this.parked.remember(camera.id, object.id, item, now);
 
     const snapshot = saveSnapshot(item.snapshot);
     // Zone crossing: if this detection lands inside a zone whose trigger
@@ -227,8 +236,8 @@ class DetectionLoop {
       bbox: item.bbox,
       snapshot,
       seenAt,
-      sightingGapMs: gap,
-      alertCooldownMs: cooldown,
+      sightingGapMs: getSetting('detection.sightingGapMs', 60_000),
+      alertCooldownMs: getSetting('detection.alertCooldownMs', 300_000),
       wasPresent,
       zoneName: zone ? zone.name : null,
       zoneColor: zone ? zone.color : null,

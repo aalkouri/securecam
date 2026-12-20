@@ -174,6 +174,16 @@ can't load). Results go into SQLite at `data/securecam.db`:
 Repeated sightings from the same camera within 30s are collapsed; alerts have
 a 60s cooldown. Both intervals are stored in the `settings` DB table.
 
+**Parked vehicles are recognised by place, not looks** (`server/parked.js`).
+Measured on the sample clips, the re-ID score of one stationary car between two
+frames is typically 0.70-0.82 (0.48 at worst, about 0.3 after a switch to
+infrared), so the 0.80 threshold alone filed the same parked car as a new
+vehicle over and over. A vehicle box that overlaps a remembered one by 0.6 is
+that vehicle; a look below 0.5 means another one took the place. Missed for
+under 10 minutes it never left, so a short trip back to the same spot is not
+recorded. Remembered for 12 hours; after a restart the places come from the last
+sightings. Moving the camera or zooming resets all places.
+
 **Nothing is shown until an object has been seen more than twice.** The owner
 asked for this explicitly after seeing a first-sighting popup. `MIN_SIGHTINGS`
 in `server/database.js` is 3 and gates the objects/sightings/alerts API queries

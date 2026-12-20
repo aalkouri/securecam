@@ -1213,6 +1213,22 @@ export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60 } 
   return db.prepare(sql).all(...args, Math.min(Number(limit) || 60, 200)).map(sightingRow);
 }
 
+// Where each object was last recorded by a camera, so parked vehicles are still
+// known after a restart. Server-side only: it includes embeddings.
+export function listLastSeen(cameraId, now) {
+  return db.prepare(`SELECT s.object_id, s.bbox, o.embedding, o.last_seen_at
+    FROM sightings s JOIN objects o ON o.id = s.object_id
+    WHERE s.id IN (SELECT MAX(id) FROM sightings WHERE camera_id = ? GROUP BY object_id)
+      AND o.kind != 'person' AND o.last_seen_at > ?`)
+    .all(cameraId, new Date(now - 60 * 60 * 1000).toISOString())
+    .map((row) => ({
+      objectId: row.object_id,
+      bbox: json(row.bbox, [0, 0, 0, 0]),
+      embedding: json(row.embedding, null),
+      seenAt: Date.parse(row.last_seen_at),
+    }));
+}
+
 // Build the first MIN_SIGHTINGS sightings quickly (so a newly parked car is
 // visible and nameable), then stop recording while it stays in view. A later
 // arrival is a new sighting. The gap guards against brief detection flicker.
