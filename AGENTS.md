@@ -37,6 +37,8 @@ h264 even when the stream is H.265). RTSP must be enabled in the Reolink app.
 | `server/detector.js` | ONNX detection (YOLOv8n) + 512-d vehicle re-ID (YOLO26n-ReID) |
 | `server/detection.js` | Periodic frame capture, detection loop, alert creation |
 | `public/plan3d.js`, `public/plan-rules.js` | The 3D building layout (three.js) and its geometry rules |
+| `server/frames.js` | Pictures and video cut from the live grid stream on disk |
+| `server/parked.js`, `server/visitors.js` | Which parked vehicle is this; is this really a person or animal |
 | `public/` | `index.html` + `app.js` (dashboard), `detections.html` + `detections.js`, `login.html`/`setup.html`/`signup.html`/`forgot.html`/`reset.html` + `login.js` + `auth.css`, `style.css` |
 
 ## Public home page
@@ -203,15 +205,36 @@ can't load). Results go into SQLite at `data/securecam.db`:
 Repeated sightings from the same camera within 30s are collapsed; alerts have
 a 60s cooldown. Both intervals are stored in the `settings` DB table.
 
-**Parked vehicles are recognised by place, not looks** (`server/parked.js`).
-Measured on the sample clips, the re-ID score of one stationary car between two
-frames is typically 0.70-0.82 (0.48 at worst, about 0.3 after a switch to
-infrared), so the 0.80 threshold alone filed the same parked car as a new
-vehicle over and over. A vehicle box that overlaps a remembered one by 0.6 is
-that vehicle; a look below 0.5 means another one took the place. Missed for
-under 10 minutes it never left, so a short trip back to the same spot is not
-recorded. Remembered for 12 hours; after a restart the places come from the last
-sightings. Moving the camera or zooming resets all places.
+Frames come from the HLS segments already on disk (`newestFrame`), not from a new
+connection to the camera: that took 4-7s each, so with four cameras every one was
+checked only once in 23s and people walked past unseen. The picture is fitted to
+the model's square with grey bars. Don't stretch it: that found people in less
+than half as many frames.
+
+**Parked vehicles are recognised by place, not looks** (`server/parked.js`). The
+owner was shown one parked car as dozens of objects. Measured on real night
+footage, two pictures of one parked car score 0.54 on the re-ID model (median),
+two different cars 0.35, so looks cannot decide. A vehicle where one is parked is
+that vehicle. It becomes a new one only when at least 5 pictures over 60s, after
+the place was out of view for 2 minutes, look like nothing seen there before.
+Looks are compared with `outline()` in `detector.js` (edges, no colour or
+brightness): it keeps 73% of true pairs at 1% false ones, the re-ID model 31%.
+Very unsure detections (0.15-0.35, `weak`) are never recorded, but show that a
+parked vehicle is still there. Remembered for 72 hours, also across restarts.
+Moving the camera or zooming resets all places. Known limit: the same car parked
+in another place usually becomes a new object.
+
+**People without a visible face are reported too** (`faceless`). Requiring a face
+hid a person walking up to the owner's gate, and on a 640x360 picture faces are
+only a few pixels. They all go into one record per account, "Person, face not
+visible", which alerts on every visit (not after three sightings, not folded
+together) and cannot be named; archiving it turns those alerts off. They, and
+cats and dogs, only count once seen to move (`server/visitors.js`), because things
+that never move are scenery: sunlight on a door frame was recorded as three cats.
+
+**Alert clips** are cut from the grid stream's ten-minute buffer, so they are low
+resolution but do show the seconds before the alert. A full-quality stream would
+only start afterwards, and converting 4K overloads a small server.
 
 **Nothing is shown until an object has been seen more than twice.** The owner
 asked for this explicitly after seeing a first-sighting popup. `MIN_SIGHTINGS`
@@ -441,8 +464,7 @@ too old for `node:sqlite`). Caddy terminates HTTPS and proxies to
   Detections page. Sightings stop accumulating while an object remains in view
   once it has crossed the threshold. The alert wording was designed around
   named cars.
-- People are only recorded when a face detector finds a face; body shots are
-  discarded. Identity comes from `w600k_mbf.onnx` (ArcFace), so a person in
+- People are only told apart by their face. Identity comes from `w600k_mbf.onnx` (ArcFace), so a person in
   different clothes is still the same record. The face detector is
   `yolov10n-face.onnx`; both are pinned by SHA-256 in `server/detector.js`.
 - Detection runs on CPU. `onnxruntime-node` install scripts are approved via

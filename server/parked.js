@@ -1,49 +1,91 @@
 // Remembers where vehicles are standing in each camera's picture, so a parked
 // car stays one quiet record instead of "arriving" again and again.
 //
-// Appearance alone cannot do this. Measured on sample footage, the re-ID score
-// of one stationary vehicle drops to about 0.5 from one second to the next, and
-// lower when a camera switches to infrared, while recognition needs 0.80. Its
-// box hardly moves though. So: same place = same vehicle, and appearance is only
-// used to notice that a different one has taken the place.
+// The place decides. How a parked car looks changes with every headlight, with
+// dusk and with the camera's switch to infrared: between two pictures of one
+// parked car the re-ID score is typically 0.54, about as high as between two
+// different cars (0.35). Its box hardly moves though. So a vehicle in a place
+// where one is parked is that vehicle, and only a steady run of pictures that
+// look like something else makes it a new one.
 
 const VEHICLES = new Set(['car', 'truck', 'bus', 'motorcycle', 'bicycle']);
 const SAME_PLACE = 0.6; // overlap of the boxes; neighbours measured 0.31 at most
-const SAME_LOOK = 0.5; // different vehicles measured 0.52 at most, usually 0.2-0.3
-// Seen this many times in one place, a vehicle counts as parked. It may then
-// change its look at once (headlights, infrared) as long as it stays in view.
+// A lamp post can cut a car in two, and then only its larger half is found.
+const PART_INSIDE = 0.85;
+const PART_SIZE = 0.45;
+const SAME_LOOK = 0.64; // re-ID embedding: 1% of different vehicles reach it
+const SAME_OUTLINE = 0.32; // outlines: 1% of different vehicles reach it
+// Moments after it was last seen in this place, less will do.
+const JUST_SEEN_MS = 30 * 1000;
+const LIKE_LOOK = 0.5;
+const LIKE_OUTLINE = 0.25;
+// The detector draws one car's box in a few different ways (with or without the
+// part behind a lamp post). All are kept: following only the newest one let a
+// single odd box carry the place away from the car.
+const MAX_BOXES = 6;
+const NEW_BOX = 0.8;
+const MAX_LOOKS = 8; // by day, at night, in infrared, in headlights...
+// Seen this many times in one place, a vehicle counts as parked.
 const PARKED_HITS = 3;
-const IN_VIEW_SCANS = 3;
+// Nothing but pictures of something else for this long, and another one took its
+// place. A car waiting with its headlights on can change the look for 40 seconds.
+const STRANGERS = 5;
+const STRANGER_MS = 60 * 1000;
 // Scans further apart than this (camera offline) say nothing about what stayed.
 export const CONTINUOUS_MS = 2 * 60 * 1000;
 // Missed for less than this, it never left: detection skips parked cars for a
 // while at night or behind passing traffic.
 const AWAY_MS = 10 * 60 * 1000;
 // Back in its place after longer, it is the same vehicle returning.
-const REMEMBER_MS = 12 * 60 * 60 * 1000;
+export const REMEMBER_MS = 72 * 60 * 60 * 1000;
+const PASSING_MS = 60 * 60 * 1000;
 
 export const isVehicle = (kind) => VEHICLES.has(kind);
 
-// Boxes are [left, top, width, height] in pixels of the same stream.
+// Boxes are [left, top, width, height] in pixels of the same stream. Zero when
+// they are not the same place, otherwise how well they agree.
+function samePlace(a, b) {
+  const { score, part } = overlap(a, b);
+  return score >= SAME_PLACE || part ? score : 0;
+}
+
 function overlap(a, b) {
   const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
   const h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
-  if (w <= 0 || h <= 0) return 0;
-  return (w * h) / (a[2] * a[3] + b[2] * b[3] - w * h);
+  if (w <= 0 || h <= 0) return { score: 0, part: false };
+  const [small, large] = [a[2] * a[3], b[2] * b[3]].sort((x, y) => x - y);
+  const score = (w * h) / (small + large - w * h);
+  const part = (w * h) / small >= PART_INSIDE && small / large >= PART_SIZE;
+  return { score, part };
 }
 
-// Embeddings are stored normalised. Without both there is nothing to compare,
-// so only the place counts.
-function looksSame(a, b) {
-  if (!a || !b || a.length !== b.length) return true;
+const agrees = (spot, bbox) => Math.max(...spot.boxes.map((box) => samePlace(box, bbox)));
+
+// Both descriptions are stored normalised. Null when they cannot be compared.
+function similar(a, b, threshold) {
+  if (!a || !b || a.length !== b.length) return null;
   let score = 0;
   for (let i = 0; i < a.length; i += 1) score += a[i] * b[i];
-  return score >= SAME_LOOK;
+  return score >= threshold;
+}
+
+// Like any of the ways it has looked before? With nothing to compare (right
+// after a restart there are no outlines yet) only the place counts.
+function looksKnown(spot, item, now) {
+  const just = now - spot.seenAt <= JUST_SEEN_MS && spot.hits < PARKED_HITS;
+  let compared = false;
+  for (const look of spot.looks) {
+    const outline = similar(look.outline, item.outline, just ? LIKE_OUTLINE : SAME_OUTLINE);
+    const whole = similar(look.embedding, item.embedding, just ? LIKE_LOOK : SAME_LOOK);
+    if (outline || whole) return true;
+    if (outline !== null || (whole !== null && !item.outline)) compared = true;
+  }
+  return !compared;
 }
 
 export class ParkedVehicles {
-  // `recall(cameraId, now)` gives the vehicles last seen before a restart, as
-  // { objectId, bbox, embedding, seenAt }.
+  // `recall(cameraId, now)` gives the vehicles last seen before a restart, newest
+  // first, as { objectId, bbox, embedding, seenAt, parked }.
   constructor(recall = () => []) {
     this.recall = recall;
     this.cameras = new Map(); // camera id -> { scan, spots }
@@ -52,41 +94,88 @@ export class ParkedVehicles {
   beginScan(cameraId, now) {
     let camera = this.cameras.get(cameraId);
     if (!camera) {
-      camera = { scan: 0, spots: this.recall(cameraId, now).map((spot) => ({ ...spot, hits: 1, scan: -Infinity })) };
+      camera = { scan: 0, spots: [] };
+      for (const { parked, embedding, bbox, ...spot } of this.recall(cameraId, now)) {
+        // An older vehicle in the same place has since made room for this one.
+        if (camera.spots.some((other) => agrees(other, bbox))) continue;
+        camera.spots.push({ ...spot, boxes: [bbox], looks: [{ embedding }], hits: parked ? PARKED_HITS : 1, scan: -Infinity, strangers: 0 });
+      }
       this.cameras.set(cameraId, camera);
     }
     camera.scan += 1;
     // Passing traffic is forgotten soon, parked vehicles later.
     camera.spots = camera.spots.filter((spot) => now - spot.seenAt
-      < (spot.hits >= PARKED_HITS ? REMEMBER_MS : AWAY_MS));
+      < (spot.hits >= PARKED_HITS ? REMEMBER_MS : PASSING_MS));
+  }
+
+  nearest(cameraId, bbox) {
+    let best = null;
+    for (const spot of this.cameras.get(cameraId).spots) {
+      const score = agrees(spot, bbox);
+      if (score && (!best || score > best.score)) best = { spot, score };
+    }
+    return best && best.spot;
+  }
+
+  // A vehicle too unsure to record still shows that the parked one is there.
+  stillThere(cameraId, item, now) {
+    const spot = this.nearest(cameraId, item.bbox);
+    if (spot && spot.hits >= PARKED_HITS && now - spot.seenAt < AWAY_MS) spot.seenAt = now;
+  }
+
+  // Vehicles parked in view of this camera right now.
+  standing(cameraId, now) {
+    return this.cameras.get(cameraId).spots
+      .filter((spot) => spot.hits >= PARKED_HITS && now - spot.seenAt < CONTINUOUS_MS)
+      .map((spot) => spot.objectId);
   }
 
   // Which known vehicle stands where this one was detected? `stayed` tells
-  // whether it was there all along. Null when it is not a known parked vehicle.
+  // whether it was there all along. Null when it is not a known one.
   match(cameraId, item, now) {
-    const { scan, spots } = this.cameras.get(cameraId);
-    let best = null;
-    for (const spot of spots) {
-      const score = overlap(spot.bbox, item.bbox);
-      if (score < SAME_PLACE || (best && score <= best.score)) continue;
-      const inView = spot.hits >= PARKED_HITS && scan - spot.scan <= IN_VIEW_SCANS
-        && now - spot.seenAt <= CONTINUOUS_MS;
-      if (inView || looksSame(spot.embedding, item.embedding)) best = { spot, score };
-    }
-    return best && { objectId: best.spot.objectId, stayed: now - best.spot.seenAt < AWAY_MS };
+    const spot = this.nearest(cameraId, item.bbox);
+    if (!spot) return null;
+    const { scan } = this.cameras.get(cameraId);
+    const known = looksKnown(spot, item, now);
+    const parked = spot.hits >= PARKED_HITS;
+    if (!known && !parked) return null;
+    const away = now - spot.seenAt;
+    if (known || away < CONTINUOUS_MS) {
+      // Never out of view, so this is simply another way it can look. But after
+      // an absence the strangers are counted on until something is recognised.
+      if (known || !spot.strangers) spot.strangers = 0;
+      else if (spot.strangerScan !== scan) { spot.strangers += 1; spot.strangerScan = scan; }
+    } else Object.assign(spot, { strangers: 1, strangerScan: scan, strangeSince: now });
+    if (spot.strangers >= STRANGERS && now - spot.strangeSince >= STRANGER_MS) return null;
+    // It came back, but that is only recorded once it has been recognised.
+    if (away >= AWAY_MS) spot.returned = true;
+    const stayed = !spot.returned || spot.strangers > 0;
+    if (!spot.strangers) spot.returned = false;
+    return { objectId: spot.objectId, stayed };
   }
 
   remember(cameraId, objectId, item, now) {
     const camera = this.cameras.get(cameraId);
-    const here = (spot) => overlap(spot.bbox, item.bbox) >= SAME_PLACE;
+    const here = (spot) => agrees(spot, item.bbox) > 0;
     const known = camera.spots.find((spot) => spot.objectId === objectId && here(spot));
     // Anything else remembered in this place has gone, and so has this vehicle
     // from any other place, unless it was seen there in this same scan.
     camera.spots = camera.spots.filter((spot) => spot === known
       || (!here(spot) && (spot.objectId !== objectId || spot.scan === camera.scan)));
-    const spot = known || { objectId, hits: 0, scan: -Infinity };
+    const recognised = !known || looksKnown(known, item, now);
+    const spot = known || { objectId, boxes: [item.bbox], looks: [], hits: 0, scan: -Infinity, strangers: 0 };
     if (!known) camera.spots.push(spot);
     if (spot.scan !== camera.scan) spot.hits += 1;
-    Object.assign(spot, { bbox: item.bbox, embedding: item.embedding, scan: camera.scan, seenAt: now });
+    Object.assign(spot, { scan: camera.scan, seenAt: now });
+    if (spot.strangers) return; // not sure yet that this is the same vehicle
+    if (recognised && !spot.boxes.some((box) => overlap(box, item.bbox).score >= NEW_BOX)) {
+      spot.boxes = [...spot.boxes, item.bbox];
+      if (spot.boxes.length > MAX_BOXES) spot.boxes.splice(1, 1); // the first one stays
+    }
+    // Keep each distinct way it looks.
+    const look = { embedding: item.embedding, outline: item.outline };
+    const same = (l) => similar(l.outline, look.outline, SAME_OUTLINE)
+      ?? (!look.outline && similar(l.embedding, look.embedding, SAME_LOOK));
+    if (!spot.looks.some(same)) spot.looks = [look, ...spot.looks].slice(0, MAX_LOOKS);
   }
 }

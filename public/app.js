@@ -1323,7 +1323,7 @@ function openClip(alert) {
   clipStill.classList.toggle('hidden', playable || !hasStill);
   clipStill.src = hasStill ? snapshotUrl(alert.snapshot) : '';
   clipNote.textContent = alert.note
-    || (playable ? '10-second 1080p clip: five seconds before and after the alert.'
+    || (playable ? '10-second clip: five seconds before and after the alert.'
       : hasStill ? 'No clip was saved for this alert.' : 'No media was saved for this alert.');
   clipModal.classList.remove('hidden');
   if (playable) {
@@ -1481,12 +1481,14 @@ async function pollAlerts() {
     const badge = document.getElementById('detection-count');
     badge.textContent = status.objects || 0;
     badge.classList.toggle('hidden', !status.objects);
-    const newest = alerts[0]?.id || 0;
+    // The list is sorted by last activity, so the newest alert can be anywhere.
+    const newest = Math.max(0, ...alerts.map((a) => a.id));
     if (lastAlertId === null) lastAlertId = newest;
     else {
       const now = Date.now();
       for (const alert of alerts.filter((a) => a.id > lastAlertId).reverse()) {
-        if (now - lastToastAt < toastCooldownMs) break;
+        // A person always pops up, even right after some car did.
+        if (alert.kind !== 'person' && now - lastToastAt < toastCooldownMs) continue;
         showToast(alert);
         lastToastAt = now;
       }

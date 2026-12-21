@@ -109,18 +109,18 @@ function renderObjects() {
           </div>
           <div class="object-body">
             <div class="object-title">
-              <input type="text" class="object-name" data-id="${esc(o.id)}" value="${esc(o.name)}" maxlength="64" aria-label="Name">
+              ${o.faceless ? `<strong>${esc(o.name)}</strong>` : `<input type="text" class="object-name" data-id="${esc(o.id)}" value="${esc(o.name)}" maxlength="64" aria-label="Name">`}
               <span class="identifier">${esc(o.identifier)}</span>
             </div>
             <div class="card-tags">
               <span class="detail-chip">${esc(o.kind)}</span>
-              ${o.named ? '<span class="detail-chip">Named</span>' : '<span class="detail-chip pending">Unnamed</span>'}
+              ${o.faceless ? '<span class="detail-chip">Every visit alerts</span>' : o.named ? '<span class="detail-chip">Named</span>' : '<span class="detail-chip pending">Unnamed</span>'}
               ${archivedView ? '<span class="detail-chip archived">Archived</span>' : ''}
             </div>
             <div class="object-dates"><strong>Last seen</strong> ${when(o.lastSeen || o.firstSeen)}<br><span class="hint">First seen ${when(o.firstSeen)}</span></div>
             ${o.candidateName ? `<div class="hint">Possible match for ${esc(o.candidateName)} · ${pct(o.candidateScore)}</div>` : ''}
             <div class="card-actions">
-              <button type="button" class="card-btn" data-save-name="${esc(o.id)}">Save name</button>
+              ${o.faceless ? '' : `<button type="button" class="card-btn" data-save-name="${esc(o.id)}">Save name</button>`}
               <button type="button" class="card-btn" data-open="${esc(o.id)}">View details</button>
               ${!archivedView && !o.named ? `<button type="button" class="card-btn primary-btn" data-confirm="${esc(o.id)}">Confirm name</button>` : ''}
               ${archivedView ? `<button type="button" class="card-btn primary-btn" data-restore="${esc(o.id)}">Restore to detected objects</button>` : ''}

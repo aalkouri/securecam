@@ -422,6 +422,7 @@ app.patch('/api/objects/:id', (req, res) => {
   try {
     const body = req.body || {};
     // Only the name is editable from the UI; tracked details are read-only.
+    if (getObject(req.params.id).faceless) return res.status(400).json({ error: 'This record collects everyone whose face was not visible, so it has no name' });
     if (typeof body.name === 'string' && !body.archived) renameObject(req.params.id, body.name);
     res.json(getObject(req.params.id, req.user.id));
   } catch (err) {

@@ -7,10 +7,12 @@ import { gridUrl, isTest, mediaClipPath } from './cameras.js';
 import { detect, loadModels, modelStatus } from './detector.js';
 import {
   MIN_SIGHTINGS, getSetting, setSetting, findMatch, findReviewCandidate,
-  getObject, listLastSeen, createObject, updateObjectSignature, recordSighting, saveSnapshot,
+  getObject, getFacelessObject, listLastSeen, createObject, updateObjectSignature, recordSighting, saveSnapshot,
   removeSnapshotIfUnreferenced, setAlertClip, counts, listZones,
 } from './database.js';
 import { ParkedVehicles, isVehicle, CONTINUOUS_MS } from './parked.js';
+import { Visitors } from './visitors.js';
+import { newestFrame } from './frames.js';
 import { ALERT_CLIP_DIR, recordAlertClip, removeAlertClip } from './clips.js';
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
@@ -28,6 +30,9 @@ function pointInPolygon(x, y, polygon) {
   return inside;
 }
 const CAPTURE_TIMEOUT_MS = 15_000;
+// After a face was recognised, the same person is not also reported as someone
+// whose face could not be seen when they turn away.
+const RECOGNISED_MS = 60_000;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 
 function redact(text) {
@@ -49,7 +54,8 @@ function inputArgs(url) {
   return args;
 }
 
-// One JPEG frame from the camera, without shelling out or echoing credentials.
+// One JPEG frame straight from the camera, for when its live stream is not
+// running. Slow: it opens a new connection. Credentials are never echoed.
 function captureFrame(camera) {
   const url = gridUrl(camera);
   const args = [
@@ -103,6 +109,11 @@ export class DetectionLoop {
     // object from a genuine re-arrival.
     this.present = new Map();
     this.parked = new ParkedVehicles(listLastSeen);
+    this.visitors = new Visitors();
+    this.recognisedAt = new Map(); // camera id -> when a face was last recognised
+    this.working = new Set(); // cameras being checked right now
+    this.frameAt = new Map(); // camera id -> time of the last picture checked
+    this.line = Promise.resolve(); // detection runs on one picture at a time
   }
 
   get enabled() {
@@ -166,18 +177,29 @@ export class DetectionLoop {
       this.busy = false;
       return;
     }
+    this.busy = false;
+    // Each camera on its own, so one that is offline does not hold up the rest.
+    for (const camera of getCameras().filter((c) => c.enabled)) {
+      this.check(camera).catch((err) => console.warn(`Detection failed for ${camera.name}: ${err.message}`));
+    }
+  }
+
+  async check(camera) {
+    if (this.working.has(camera.id)) return;
+    this.working.add(camera.id);
     try {
-      for (const camera of getCameras().filter((c) => c.enabled)) {
-        try {
-          const frame = await captureFrame(camera);
-          this.processed += 1;
-          await this.saveAll(camera, await detect(frame));
-        } catch (err) {
-          console.warn(`Detection failed for ${camera.name}: ${err.message}`);
-        }
-      }
+      const frame = await newestFrame(camera.id, this.frameAt.get(camera.id)).catch(() => null)
+        || { jpeg: await captureFrame(camera), at: Date.now() };
+      if (!frame.jpeg) return; // nothing new since the last check
+      this.frameAt.set(camera.id, frame.at);
+      const job = this.line.then(async () => {
+        this.processed += 1;
+        await this.saveAll(camera, await detect(frame.jpeg), frame.at);
+      });
+      this.line = job.catch(() => {});
+      await job;
     } finally {
-      this.busy = false;
+      this.working.delete(camera.id);
     }
   }
 
@@ -189,6 +211,16 @@ export class DetectionLoop {
     this.present.set(camera.id, { at: now, ids: present });
     this.parked.beginScan(camera.id, now);
     for (const item of found) {
+      if (item.weak) {
+        this.parked.stillThere(camera.id, item, now);
+        continue;
+      }
+      if (item.kind === 'person' && !item.faceless) this.recognisedAt.set(camera.id, now);
+      // Judged for every one of them, so that the scene is learned.
+      const group = item.faceless ? 'person' : 'animal';
+      if ((item.faceless || item.kind === 'cat' || item.kind === 'dog')
+        && !this.visitors.seen(camera.id, group, item, now)) continue;
+      if (item.faceless && now - (this.recognisedAt.get(camera.id) ?? -Infinity) < RECOGNISED_MS) continue;
       this.detections += 1;
       await this.save(camera, item, now, before, present);
     }
@@ -202,7 +234,14 @@ export class DetectionLoop {
     // A parked vehicle is known by its place; everything else by its looks.
     const spot = isVehicle(item.kind) ? this.parked.match(camera.id, item, now) : null;
     const standing = spot && getObject(spot.objectId, owner);
-    const match = standing ? { object: standing } : findMatch(owner, item.kind, item.embedding, item.fingerprint);
+    // One vehicle cannot be in two places: not again in this picture, and not
+    // one that is still parked somewhere else in it.
+    if (standing && present.has(standing.id)) return;
+    const elsewhere = isVehicle(item.kind)
+      ? new Set([...present, ...this.parked.standing(camera.id, now)]) : new Set();
+    const known = item.faceless ? getFacelessObject(owner) : standing;
+    const match = known ? { object: known }
+      : findMatch(owner, item.kind, item.embedding, item.fingerprint, elsewhere);
     // A weak face match to an already-named person becomes a fresh object so it
     // appears on the Detections page again instead of being silently absorbed.
     const candidate = match ? null : findReviewCandidate(owner, item.kind, item.embedding, item.fingerprint);
@@ -212,7 +251,7 @@ export class DetectionLoop {
         ? { objectId: candidate.object.id, score: candidate.score }
         : null);
     if (match) updateObjectSignature(object.id, item.embedding, item.fingerprint, seenAt);
-    const wasPresent = before.has(object.id) || Boolean(standing && spot.stayed);
+    const wasPresent = standing ? spot.stayed : before.has(object.id);
     present.add(object.id);
     if (isVehicle(item.kind)) this.parked.remember(camera.id, object.id, item, now);
 
@@ -250,7 +289,7 @@ export class DetectionLoop {
       // A unique name keeps a still-playing old clip intact until the new one
       // is ready; the replaced file is then removed.
       const clip = `${result.alert.id}-${Date.now()}.mp4`;
-      recordAlertClip(camera, path.join(ALERT_CLIP_DIR, clip))
+      recordAlertClip(camera, path.join(ALERT_CLIP_DIR, clip), now)
         .then(() => {
           const previous = setAlertClip(result.alert.id, clip);
           if (previous && previous !== clip) removeAlertClip(previous);

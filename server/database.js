@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './store.js';
+import { REMEMBER_MS } from './parked.js';
 
 export const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
 // Nothing is shown in the UI (and no alert is raised) until an object has been
@@ -179,6 +180,9 @@ ensureColumn('objects', 'owner_id', 'INTEGER NOT NULL DEFAULT 1');
 // the Detections page until restored. Tracked description fields are editable
 // there and stored for every object, not only vehicles.
 ensureColumn('objects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+// Marks the one record per account that collects everybody whose face could not
+// be seen. Nobody in particular, so it has no look to match and no name to give.
+ensureColumn('objects', 'faceless', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('objects', 'color', 'TEXT');
 ensureColumn('objects', 'vehicle_type', 'TEXT');
 ensureColumn('objects', 'make', 'TEXT');
@@ -761,6 +765,9 @@ export function ensureCameraPlacements(cameras = []) {
   return result;
 }
 
+// What may be shown: seen more than twice, or a person whose face was not visible.
+const SHOWN = `(o.sightings >= ${MIN_SIGHTINGS} OR (o.faceless = 1 AND o.sightings > 0))`;
+
 function objectRow(row) {
   if (!row) return null;
   return {
@@ -770,6 +777,7 @@ function objectRow(row) {
     name: row.name,
     named: Boolean(row.named),
     archived: Boolean(row.archived),
+    faceless: Boolean(row.faceless),
     candidateOf: row.candidate_of || null,
     candidateScore: row.candidate_score ?? null,
     candidateName: row.candidate_name || null,
@@ -801,8 +809,8 @@ const LATEST = `o.*,
 // matches to a named person) appear in the default naming view. `all` includes
 // named objects; `archived` switches to the archive instead of active objects.
 export function listObjects(ownerId, kind, all = false, archived = false) {
-  const where = ['o.owner_id = ?', 'o.sightings >= ?', 'o.archived = ?'];
-  const args = [ownerId, MIN_SIGHTINGS, archived ? 1 : 0];
+  const where = ['o.owner_id = ?', SHOWN, 'o.archived = ?'];
+  const args = [ownerId, archived ? 1 : 0];
   if (!all) where.push('o.named = 0');
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
   const rows = db.prepare(`SELECT ${LATEST} FROM objects o WHERE ${where.join(' AND ')}
@@ -913,12 +921,14 @@ function thresholdFor(row, kind) {
 }
 
 // Pick the closest known object that is confident enough to absorb this image.
-// Objects are only ever matched against the same account's objects.
-export function findMatch(ownerId, kind, embedding, fingerprint) {
+// Objects are only ever matched against the same account's objects. `except` are
+// the ids of objects known to be somewhere else.
+export function findMatch(ownerId, kind, embedding, fingerprint, except = new Set()) {
   const candidates = db.prepare(`SELECT * FROM objects WHERE owner_id = ? AND kind = ? AND archived = 0
     AND (embedding IS NOT NULL OR fingerprint IS NOT NULL)`).all(ownerId, kind);
   let best = null;
   for (const row of candidates) {
+    if (except.has(row.id)) continue;
     const score = scoreRow(row, kind, embedding, fingerprint);
     if (score === null || score <= thresholdFor(row, kind)) continue;
     if (!best || score > best.score) best = { object: objectRow(row), score };
@@ -988,6 +998,18 @@ export function createObject(ownerId, kind, embedding, fingerprint, candidate = 
     .run(id, identifier, kind, name, now, now,
       embedding ? JSON.stringify(embedding) : null, fingerprint || null,
       candidate?.objectId || null, candidate?.score ?? null, ownerId);
+  return getObject(id);
+}
+
+// The account's record for people whose face could not be seen. It counts as
+// named, so it alerts on every visit. Archiving it turns those alerts off.
+export function getFacelessObject(ownerId) {
+  const find = db.prepare('SELECT id FROM objects WHERE owner_id = ? AND faceless = 1');
+  let id = find.get(ownerId)?.id;
+  if (!id) {
+    id = createObject(ownerId, 'person', null, null).id;
+    db.prepare(`UPDATE objects SET faceless = 1, named = 1, name = 'Person, face not visible' WHERE id = ?`).run(id);
+  }
   return getObject(id);
 }
 
@@ -1211,8 +1233,8 @@ const SIGHTING_SELECT = `SELECT s.*, o.name, o.identifier, o.kind, o.archived FR
                          JOIN objects o ON o.id = s.object_id`;
 
 export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60 } = {}) {
-  const where = ['o.owner_id = ?', 'o.sightings >= ?'];
-  const args = [ownerId, MIN_SIGHTINGS];
+  const where = ['o.owner_id = ?', SHOWN];
+  const args = [ownerId];
   if (objectId) { where.push('s.object_id = ?'); args.push(objectId); }
   if (cameraId) { where.push('s.camera_id = ?'); args.push(cameraId); }
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
@@ -1221,19 +1243,24 @@ export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60 } 
   return db.prepare(sql).all(...args, Math.min(Number(limit) || 60, 200)).map(sightingRow);
 }
 
-// Where each object was last recorded by a camera, so parked vehicles are still
-// known after a restart. Server-side only: it includes embeddings.
+// Where each vehicle was last recorded by a camera, newest first, so parked ones
+// are still known after a restart. One that was only passing (seen once or twice)
+// is soon of no use. Server-side only: it includes embeddings.
 export function listLastSeen(cameraId, now) {
-  return db.prepare(`SELECT s.object_id, s.bbox, o.embedding, o.last_seen_at
+  return db.prepare(`SELECT s.object_id, s.bbox, o.embedding, o.last_seen_at, o.sightings
     FROM sightings s JOIN objects o ON o.id = s.object_id
     WHERE s.id IN (SELECT MAX(id) FROM sightings WHERE camera_id = ? GROUP BY object_id)
-      AND o.kind != 'person' AND o.last_seen_at > ?`)
-    .all(cameraId, new Date(now - 60 * 60 * 1000).toISOString())
+      AND o.kind NOT IN ('person', 'cat', 'dog')
+      AND o.last_seen_at > CASE WHEN o.sightings >= ? THEN ? ELSE ? END
+    ORDER BY o.last_seen_at DESC`)
+    .all(cameraId, MIN_SIGHTINGS, new Date(now - REMEMBER_MS).toISOString(),
+      new Date(now - 10 * 60 * 1000).toISOString())
     .map((row) => ({
       objectId: row.object_id,
       bbox: json(row.bbox, [0, 0, 0, 0]),
       embedding: json(row.embedding, null),
       seenAt: Date.parse(row.last_seen_at),
+      parked: row.sightings >= MIN_SIGHTINGS,
     }));
 }
 
@@ -1243,7 +1270,7 @@ export function listLastSeen(cameraId, now) {
 export function recordSighting({ object, camera, confidence, bbox, snapshot, seenAt, sightingGapMs, alertCooldownMs, wasPresent, zoneName = null, zoneColor = null }) {
   const current = db.prepare('SELECT sightings, archived FROM objects WHERE id = ?').get(object.id);
   const count = current.sightings;
-  const buildingUp = count < MIN_SIGHTINGS;
+  const buildingUp = count < MIN_SIGHTINGS && !object.faceless;
   const last = db.prepare(`SELECT seen_at FROM sightings WHERE object_id = ? AND camera_id = ? ORDER BY seen_at DESC LIMIT 1`)
     .get(object.id, camera.id);
   const recent = last && (Date.parse(seenAt) - Date.parse(last.seen_at)) < sightingGapMs;
@@ -1271,13 +1298,16 @@ export function recordSighting({ object, camera, confidence, bbox, snapshot, see
   // An archived object is no longer being tracked; keep its history but never
   // create or fold alerts for it until it is restored.
   const mayAlert = !current.archived && (Boolean(object.named) || firstAlert);
-  if (seen >= MIN_SIGHTINGS && !quiet && mayAlert) {
+  if ((seen >= MIN_SIGHTINGS || object.faceless) && !quiet && mayAlert) {
+    const who = object.faceless ? 'A person' : object.name;
     const message = zoneName
-      ? `${object.name} entered zone ${zoneName} in camera ${camera.name}`
-      : `${object.name} showed up in camera ${camera.name}`;
+      ? `${who} entered zone ${zoneName} in camera ${camera.name}`
+      : `${who} showed up in camera ${camera.name}`;
     // Repeat sightings fold into one unacknowledged alert so the dropdown and
     // the clip folder don't grow with every re-arrival.
-    const active = db.prepare(`SELECT id FROM alerts
+    // Somebody whose face was not seen may be somebody else each time, so those
+    // visits stay apart.
+    const active = object.faceless ? null : db.prepare(`SELECT id FROM alerts
       WHERE object_id = ? AND camera_id = ? AND ack = 0 ORDER BY id DESC LIMIT 1`)
       .get(object.id, camera.id);
     let alertId;
@@ -1346,9 +1376,9 @@ export function getAlert(id, ownerId = null) {
 
 export function listAlerts({ ownerId, since = 0, limit = 50 } = {}) {
   return db.prepare(`${ALERT_SELECT}
-    WHERE o.owner_id = ? AND a.id > ? AND o.sightings >= ?
+    WHERE o.owner_id = ? AND a.id > ? AND ${SHOWN}
     ORDER BY COALESCE(a.last_seen_at, a.created_at) DESC, a.id DESC LIMIT ?`)
-    .all(ownerId, Number(since) || 0, MIN_SIGHTINGS, Math.min(Number(limit) || 50, 200))
+    .all(ownerId, Number(since) || 0, Math.min(Number(limit) || 50, 200))
     .map(alertRow);
 }
 
@@ -1364,6 +1394,7 @@ export function setAlertClip(id, clip) {
 // upgrade. New sightings use the same rolling row from then on.
 export function consolidateAlerts() {
   const groups = db.prepare(`SELECT object_id, camera_id FROM alerts
+    WHERE object_id NOT IN (SELECT id FROM objects WHERE faceless = 1)
     GROUP BY object_id, camera_id HAVING COUNT(*) > 1`).all();
   // Archived clips no longer have a loose file, so never make a live alert
   // point back at one while folding older rows together.
@@ -1530,9 +1561,9 @@ export function counts(ownerId) {
     objects: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND sightings >= ? AND named = 0 AND archived = 0').get(ownerId, MIN_SIGHTINGS).n,
     tracked: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 0').get(ownerId).n,
     archived: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 1').get(ownerId).n,
-    sightings: db.prepare(`SELECT COUNT(*) AS n FROM sightings s JOIN objects o ON o.id = s.object_id WHERE o.owner_id = ? AND o.sightings >= ?`).get(ownerId, MIN_SIGHTINGS).n,
-    alerts: db.prepare(`SELECT COUNT(*) AS n FROM alerts a JOIN objects o ON o.id = a.object_id WHERE o.owner_id = ? AND o.sightings >= ?`).get(ownerId, MIN_SIGHTINGS).n,
-    unreadAlerts: db.prepare(`SELECT COUNT(*) AS n FROM alerts a JOIN objects o ON o.id = a.object_id WHERE o.owner_id = ? AND a.ack = 0 AND o.sightings >= ?`).get(ownerId, MIN_SIGHTINGS).n,
+    sightings: db.prepare(`SELECT COUNT(*) AS n FROM sightings s JOIN objects o ON o.id = s.object_id WHERE o.owner_id = ? AND ${SHOWN}`).get(ownerId).n,
+    alerts: db.prepare(`SELECT COUNT(*) AS n FROM alerts a JOIN objects o ON o.id = a.object_id WHERE o.owner_id = ? AND ${SHOWN}`).get(ownerId).n,
+    unreadAlerts: db.prepare(`SELECT COUNT(*) AS n FROM alerts a JOIN objects o ON o.id = a.object_id WHERE o.owner_id = ? AND a.ack = 0 AND ${SHOWN}`).get(ownerId).n,
   };
 }
 

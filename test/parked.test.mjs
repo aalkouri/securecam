@@ -82,7 +82,7 @@ test('a different car taking the place is a new vehicle', async () => {
   const [a, b] = [look(), look()];
   for (let i = 0; i < 10; i += 1) await scan(seen(at(200), view(a)));
   minutes(3);
-  for (let i = 0; i < 10; i += 1) await scan(seen(at(200), view(b)));
+  for (let i = 0; i < 25; i += 1) await scan(seen(at(200), view(b)));
   assert.deepEqual(records(), { sightings: 6, vehicles: 2 });
 });
 
