@@ -298,6 +298,15 @@ The building layout is a three.js scene (the owner asked for it to look 3D and
   every building route). It works while the layout is locked. It only
   changes the outdoor area, never the rooms (the owner's rule), and a parking
   lot covers the whole slab: no grass or trees are left.
+- **The parking lot should look real but stay cheap** (the owner tests on
+  phones). `layoutParking()` lays out a ring of nose-in bays against the
+  pavement round the building (parallel bays where a strip is too shallow),
+  a one-way lane with arrows, a second row along the outer kerb where there
+  is room, corner islands with lamp posts, an entrance in the front kerb,
+  two accessible bays by the front and parked cars in about a third of the
+  bays (the same ones every visit; none next to a camera). Every kind of
+  thing is one `InstancedMesh` and the pictures are small canvases made in
+  code: keep it that way, no downloaded models or textures.
 - The building's outer walls are taller than room walls (`H_OUT`) with a
   coping on top; room walls stay low so the rooms can be seen into.
 - **Phone budget, keep it:** Lambert materials, low-poly shapes, instanced

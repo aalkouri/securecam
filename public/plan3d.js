@@ -155,7 +155,6 @@ function start() {
       g.fillRect(rand() * s, rand() * s, 1 + rand() * 1.5, 1 + rand() * 1.5);
     }
   });
-  asphalt.repeat.set(PLOT.w / 16, PLOT.d / 16);
 
   const concrete = paint(64, (g, s) => {
     g.fillStyle = '#c9ccd1';
@@ -304,90 +303,236 @@ function start() {
     }
   }
 
-  // A parking lot instead of the lawn (the owner's choice per building): the
-  // whole slab is tarmac, edged by a kerb, with a pavement round the building
-  // and painted bays. No grass and no trees are left.
+  // A parking lot instead of the lawn (the owner's choice per building). The
+  // whole slab is tarmac inside a kerb, with a pavement round the building, a
+  // ring of bays against it, a one-way lane round the building, more bays
+  // along the outer kerb where there is room, islands with lamp posts in the
+  // corners, an entrance in the front kerb and some parked cars. Everything
+  // that repeats is one instanced mesh, so it is a dozen draw calls in all.
+  const LOT = { x: -MARGIN, z: -MARGIN, w: PLOT.w + 2 * MARGIN, d: PLOT.d + 2 * MARGIN };
+  asphalt.repeat.set(LOT.w / 16, LOT.d / 16);
   const parkingGroup = new THREE.Group();
   parkingGroup.visible = false;
   world.add(parkingGroup);
   const tarmac = solid(geo.flat, mat.asphalt, { cast: false });
-  place(tarmac, PLOT.w / 2, 0.03, PLOT.d / 2, PLOT.w + 2 * MARGIN, 1, PLOT.d + 2 * MARGIN);
-  const kerbs = [0, 1, 2, 3].map(() => solid(geo.box, mat.kerb));
-  layoutBox(kerbs, { x: -MARGIN, z: -MARGIN, w: PLOT.w + 2 * MARGIN, d: PLOT.d + 2 * MARGIN }, 0.35, 0.8, 0);
+  place(tarmac, LOT.x + LOT.w / 2, 0.03, LOT.z + LOT.d / 2, LOT.w, 1, LOT.d);
+  const kerbs = [0, 1, 2, 3, 4].map(() => solid(geo.box, mat.kerb));
   const pavement = solid(geo.box, mat.pavement, { cast: false });
-  const BAYS = 260;
-  const bayLines = new THREE.InstancedMesh(geo.box, mat.paint, BAYS);
-  bayLines.receiveShadow = true;
-  bayLines.count = 0;
-  parkingGroup.add(tarmac, ...kerbs, pavement, bayLines);
+  parkingGroup.add(tarmac, ...kerbs, pavement);
+  const arrowPicture = paint(64, (g, s) => {
+    g.fillStyle = '#fff';
+    g.fillRect(s * 0.4, s * 0.42, s * 0.2, s * 0.52);
+    g.beginPath();
+    g.moveTo(s / 2, s * 0.04);
+    g.lineTo(s * 0.84, s * 0.46);
+    g.lineTo(s * 0.16, s * 0.46);
+    g.fill();
+  });
+  const accessiblePicture = paint(64, (g, s) => {
+    g.fillStyle = '#2563eb';
+    g.fillRect(0, 0, s, s);
+    g.strokeStyle = '#fff';
+    g.fillStyle = '#fff';
+    g.lineWidth = s * 0.06;
+    g.beginPath();
+    g.arc(s * 0.46, s * 0.62, s * 0.17, 0.15 * Math.PI, 1.6 * Math.PI);
+    g.stroke();
+    g.beginPath();
+    g.arc(s * 0.5, s * 0.22, s * 0.07, 0, 2 * Math.PI);
+    g.fill();
+    g.beginPath();
+    g.moveTo(s * 0.5, s * 0.32);
+    g.lineTo(s * 0.5, s * 0.55);
+    g.lineTo(s * 0.68, s * 0.55);
+    g.lineTo(s * 0.74, s * 0.76);
+    g.stroke();
+  });
+  for (const texture of [arrowPicture, accessiblePicture]) texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  const decal = (map, transparent) => new THREE.MeshLambertMaterial({
+    map, transparent, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
+  const many = (geometry, material, count, cast) => {
+    const mesh = new THREE.InstancedMesh(geometry, material, count);
+    mesh.count = 0;
+    mesh.castShadow = cast;
+    mesh.receiveShadow = true;
+    parkingGroup.add(mesh);
+    return mesh;
+  };
+  const bayLines = many(geo.box, mat.paint, 420, false);
+  const wheelStops = many(geo.box, mat.kerb, 210, false);
+  const islands = many(geo.box, mat.kerb, 4, false);
+  const lampPoles = many(geo.tube, mat.pole, 8, true);
+  const lampHeads = many(geo.box, lambert(0xfef3c7), 8, true);
+  const carBodies = many(geo.box, lambert(0xffffff), 120, true);
+  const carGlass = many(geo.box, lambert(0x1e293b), 120, true);
+  const carRoofs = many(geo.box, lambert(0xffffff), 120, false);
+  const arrows = many(geo.flat, decal(arrowPicture, true), 8, false);
+  const accessible = many(geo.flat, decal(accessiblePicture, false), 2, false);
+  const CAR_COLOURS = [0xf1f5f9, 0xf1f5f9, 0x9ca3af, 0xc7ccd3, 0x1f2937, 0x111827, 0x1e3a8a, 0x991b1b, 0x6b7280, 0xd6cfc0];
 
-  // Painted bays in the strips of tarmac around the building: one row along
-  // the pavement, and a second row facing it across a driving lane where
-  // there is room.
   function layoutParking(rect) {
-    const p = { x: rect.x - KERB_W, z: rect.z - KERB_W, w: rect.w + 2 * KERB_W, d: rect.d + 2 * KERB_W };
-    place(pavement, p.x + p.w / 2, KERB / 2, p.z + p.d / 2, p.w, KERB, p.d);
-    concrete.repeat.set(p.w / 3, p.d / 3);
+    const BAY = 5;        // width of one bay
+    const LEN = 10;       // how deep
+    const LANE = 6;       // the narrowest lane worth a row of bays
+    const SIDE = 4.6;     // how deep a parallel bay is
+    const EDGE = 1.5;     // the kerb round the lot
+    const ENTRY = 15;     // the gap in the front kerb
+    const lot = { x0: LOT.x + EDGE, x1: LOT.x + LOT.w - EDGE, z0: LOT.z + EDGE, z1: LOT.z + LOT.d - EDGE };
+    const p = { x0: rect.x - KERB_W, x1: rect.x + rect.w + KERB_W, z0: rect.z - KERB_W, z1: rect.z + rect.d + KERB_W };
+    place(pavement, (p.x0 + p.x1) / 2, KERB / 2, (p.z0 + p.z1) / 2, p.x1 - p.x0, KERB, p.z1 - p.z0);
+    concrete.repeat.set((p.x1 - p.x0) / 3, (p.z1 - p.z0) / 3);
+
+    // The kerb, with the entrance in the middle of the front.
+    const entry = LOT.x + LOT.w / 2;
+    const kerbY = 0.2;
+    place(kerbs[0], LOT.x + LOT.w / 2, kerbY, LOT.z + 0.4, LOT.w, 0.4, 0.8);
+    place(kerbs[1], LOT.x + 0.4, kerbY, LOT.z + LOT.d / 2, 0.8, 0.4, LOT.d);
+    place(kerbs[2], LOT.x + LOT.w - 0.4, kerbY, LOT.z + LOT.d / 2, 0.8, 0.4, LOT.d);
+    const frontPiece = (entry - ENTRY / 2) - LOT.x;
+    place(kerbs[3], LOT.x + frontPiece / 2, kerbY, LOT.z + LOT.d - 0.4, frontPiece, 0.4, 0.8);
+    place(kerbs[4], LOT.x + LOT.w - frontPiece / 2, kerbY, LOT.z + LOT.d - 0.4, frontPiece, 0.4, 0.8);
+
     const dummy = new THREE.Object3D();
-    let n = 0;
-    const keepOff = labelBox(buildingLabel, 0.8);
-    const line = (x, z, w, d) => {
-      if (n >= BAYS) return;
-      if (keepOff && x + w / 2 > keepOff.x0 && x - w / 2 < keepOff.x1
-        && z + d / 2 > keepOff.z0 && z - d / 2 < keepOff.z1) return;
-      dummy.position.set(x, 0.06, z);
-      dummy.scale.set(w, 0.04, d);
+    const put = (mesh, x, y, z, sx, sy, sz, angle = 0) => {
+      if (mesh.count >= mesh.instanceMatrix.count) return -1;
+      dummy.position.set(x, y, z);
+      dummy.scale.set(sx, sy, sz);
+      dummy.rotation.set(0, angle, 0);
       dummy.updateMatrix();
-      bayLines.setMatrixAt(n, dummy.matrix);
-      n += 1;
+      mesh.setMatrixAt(mesh.count, dummy.matrix);
+      mesh.count += 1;
+      return mesh.count - 1;
     };
-    const BAY = 5.5;       // width of one bay
-    const LENGTH = 9;      // and how deep (shorter in a narrow strip, down to SHORT)
-    const SHORT = 6;
-    const LANE = 12;       // the driving lane between two rows
-    const EDGE = 1.5;      // kept clear along the kerb
-    // A row of bays whose lines run across a strip: `start` is the edge the
-    // cars nose up to, `dir` +1 or -1 into the strip.
-    const rowAcrossZ = (start, dir, x0, x1, deep = LENGTH) => {
-      for (let x = x0; x <= x1 + 0.01; x += BAY) line(x, start + dir * deep / 2, 0.35, deep);
-      line((x0 + x1) / 2, start, x1 - x0, 0.35);
-    };
-    const rowAcrossX = (start, dir, z0, z1, deep = LENGTH) => {
-      for (let z = z0; z <= z1 + 0.01; z += BAY) line(start + dir * deep / 2, z, deep, 0.35);
-      line(start, (z0 + z1) / 2, 0.35, z1 - z0);
-    };
-    // One row as deep as the strip allows, or two facing rows across a lane.
-    const fill = (strip, row, near, far, ends) => {
-      const room = strip.to - strip.from;
-      if (room < SHORT) return;
-      if (room >= 2 * LENGTH + LANE) {
-        row(near, near === strip.from ? 1 : -1, ...ends);
-        row(far, far === strip.from ? 1 : -1, ...ends);
-      } else {
-        row(near, near === strip.from ? 1 : -1, ...ends, Math.min(LENGTH, room - 0.5));
+    const all = [bayLines, wheelStops, islands, lampPoles, lampHeads, carBodies, carGlass, carRoofs, arrows, accessible];
+    for (const mesh of all) mesh.count = 0;
+
+    // Nothing is painted or parked on the building's name, and no car hides
+    // a camera.
+    const keepOff = labelBox(buildingLabel, 0.8);
+    const onName = (x0, x1, z0, z1) => keepOff && x1 > keepOff.x0 && x0 < keepOff.x1 && z1 > keepOff.z0 && z0 < keepOff.z1;
+    const cams = model.cameras.map((cam) => cameraPoint(model, cam)).filter(Boolean);
+    const nearCamera = (x, z) => cams.some((c) => Math.hypot(c.x - x, c.z - z) < 8);
+
+    // A row of bays side by side along `axis`, noses at `nose`, opening
+    // towards `out` (+1 or -1 on the other axis), between `from` and `to`.
+    const bays = [];
+    // A narrow strip gets a row of parallel bays instead (`wide`/`deep`).
+    const row = (axis, nose, out, from, to, skip = null, wide = BAY, deep = LEN) => {
+      const parallel = wide > deep;
+      const count = Math.floor((to - from) / wide);
+      if (count < 1) return;
+      const first = from + (to - from - count * wide) / 2;
+      const mid = nose + out * deep / 2;
+      const at = (along, across) => (axis === 'x' ? [along, across] : [across, along]);
+      const size = (along, across) => (axis === 'x' ? [along, across] : [across, along]);
+      for (let i = 0; i < count; i += 1) {
+        const c = first + (i + 0.5) * wide;
+        if (skip && c > skip[0] && c < skip[1]) continue;
+        const [x, z] = at(c, mid);
+        const [w, d] = size(wide, deep);
+        if (onName(x - w / 2, x + w / 2, z - d / 2, z + d / 2)) continue;
+        for (const edge of [c - wide / 2, c + wide / 2]) {
+          const [lx, lz] = at(edge, mid);
+          const [lw, ld] = size(0.24, deep);
+          put(bayLines, lx, 0.06, lz, lw, 0.03, ld);
+        }
+        if (parallel) {
+          // The outer line of a parallel row, along the lane.
+          const [lx, lz] = at(c, nose + out * deep);
+          const [lw, ld] = size(wide, 0.24);
+          put(bayLines, lx, 0.06, lz, lw, 0.03, ld);
+        } else {
+          const [sx, sz] = at(c, nose + out * 1.3);
+          const [sw, sd] = size(3, 0.45);
+          put(wheelStops, sx, 0.15, sz, sw, 0.25, sd);
+        }
+        bays.push({ x, z, axis, out, parallel });
       }
     };
-    const span = (from, to) => {
-      const count = Math.floor((to - from) / BAY);
-      const used = count * BAY;
-      return count > 0 ? [from + (to - from - used) / 2, from + (to - from - used) / 2 + used] : null;
+    // Which way a picture's top (-z on the plan) is turned to point along d.
+    const facing = (dx, dz) => Math.atan2(-dx, -dz);
+
+    const sides = [
+      { name: 'front', axis: 'x', pave: p.z1, edge: lot.z1, out: 1, from: p.x0, to: p.x1 },
+      { name: 'back', axis: 'x', pave: p.z0, edge: lot.z0, out: -1, from: p.x0, to: p.x1 },
+      { name: 'left', axis: 'z', pave: p.x0, edge: lot.x0, out: -1, from: p.z0, to: p.z1 },
+      { name: 'right', axis: 'z', pave: p.x1, edge: lot.x1, out: 1, from: p.z0, to: p.z1 },
+    ];
+    for (const side of sides) {
+      const room = (side.edge - side.pave) * side.out;
+      side.inner = room >= LEN + LANE;
+      side.outer = room >= 2 * LEN + LANE + 4;
+      side.parallel = !side.inner && room >= SIDE + LANE;
+      if (side.inner) row(side.axis, side.pave, side.out, side.from, side.to);
+      if (side.parallel) row(side.axis, side.pave, side.out, side.from, side.to, null, 11, SIDE);
+      if (side.outer) {
+        const [lo, hi] = side.axis === 'x' ? [lot.x0 + LEN, lot.x1 - LEN] : [lot.z0 + LEN, lot.z1 - LEN];
+        const skip = side.name === 'front' ? [entry - ENTRY / 2 - BAY / 2, entry + ENTRY / 2 + BAY / 2] : null;
+        row(side.axis, side.edge, -side.out, lo, hi, skip);
+      }
+      // One arrow in the middle of the lane, all going round the same way.
+      const near = side.pave + side.out * (side.inner ? LEN : side.parallel ? SIDE : 0);
+      const far = side.edge - side.out * (side.outer ? LEN : 0);
+      if ((far - near) * side.out >= 6) {
+        const across = (near + far) / 2;
+        const along = (side.from + side.to) / 2;
+        const [x, z] = side.axis === 'x' ? [along, across] : [across, along];
+        const way = { front: [1, 0], right: [0, -1], back: [-1, 0], left: [0, 1] }[side.name];
+        if (!onName(x - 3, x + 3, z - 3, z + 3)) put(arrows, x, 0.05, z, 2.4, 1, 5, facing(...way));
+      }
+    }
+    put(arrows, entry - ENTRY / 4, 0.05, lot.z1 - 4, 2.4, 1, 5, facing(0, -1));
+
+    // The two bays nearest the front door are for disabled drivers.
+    const door = (p.x0 + p.x1) / 2;
+    const reserved = new Set(bays
+      .filter((b) => b.axis === 'x' && b.out === 1 && !b.parallel && Math.abs(b.z - (p.z1 + LEN / 2)) < 0.1)
+      .sort((a, b) => Math.abs(a.x - door) - Math.abs(b.x - door))
+      .slice(0, 2));
+    for (const b of reserved) put(accessible, b.x, 0.045, b.z, BAY - 0.3, 1, LEN - 0.3, facing(0, -1));
+
+    // Parked cars in about a third of the bays, the same ones on every visit.
+    const chance = (x, z) => {
+      const v = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+      return v - Math.floor(v);
     };
-    const across = span(EDGE + 1, PLOT.w - EDGE - 1);
-    const front = { from: p.z + p.d + 0.6, to: PLOT.d - EDGE };
-    const back = { from: EDGE, to: p.z - 0.6 };
-    if (across) {
-      fill(front, rowAcrossZ, front.from, front.to, across);
-      fill(back, rowAcrossZ, back.to, back.from, across);
+    const tint = new THREE.Color();
+    for (const b of bays) {
+      const r = chance(b.x, b.z);
+      if (r > 0.38 || reserved.has(b) || nearCamera(b.x, b.z)) continue;
+      // A car points into its bay, or along a parallel one.
+      const lengthwaysX = (b.axis === 'x') === b.parallel;
+      const angle = lengthwaysX ? Math.PI / 2 : 0;
+      const back = b.parallel ? 0.5 : 0.5 * b.out; // the cabin sits a little towards the boot
+      const [cx, cz] = lengthwaysX ? [b.x + back, b.z] : [b.x, b.z + back];
+      tint.setHex(CAR_COLOURS[Math.floor(chance(b.z, b.x) * CAR_COLOURS.length)]);
+      const body = put(carBodies, b.x, 1.05, b.z, 3.4, 1.5, 7.8, angle);
+      if (body >= 0) carBodies.setColorAt(body, tint);
+      put(carGlass, cx, 2.25, cz, 3, 1, 4.4, angle);
+      const roof = put(carRoofs, cx, 2.82, cz, 2.8, 0.18, 3, angle);
+      if (roof >= 0) carRoofs.setColorAt(roof, tint);
     }
-    const along = span(Math.max(p.z, back.to - 0.01), Math.min(p.z + p.d, front.from));
-    if (along) {
-      const left = { from: EDGE, to: p.x - 0.6 };
-      const right = { from: p.x + p.w + 0.6, to: PLOT.w - EDGE };
-      fill(left, rowAcrossX, left.to, left.from, along);
-      fill(right, rowAcrossX, right.from, right.to, along);
+
+    // Islands with a lamp post in the corners, and lamps at the pavement's
+    // corners.
+    const lamp = (x, z) => {
+      put(lampPoles, x, 4.5, z, 0.22, 9, 0.22);
+      put(lampHeads, x, 9.1, z, 1.8, 0.4, 1.8);
+    };
+    const S = LEN - 1;
+    for (const [x, z] of [[lot.x0, lot.z0], [lot.x1 - S, lot.z0], [lot.x0, lot.z1 - S], [lot.x1 - S, lot.z1 - S]]) {
+      const clear = x + S < p.x0 - 1 || x > p.x1 + 1 || z + S < p.z0 - 1 || z > p.z1 + 1;
+      if (!clear) continue;
+      put(islands, x + S / 2, 0.2, z + S / 2, S, 0.4, S);
+      lamp(x + S / 2, z + S / 2);
     }
-    bayLines.count = n;
-    bayLines.instanceMatrix.needsUpdate = true;
+    for (const [x, z] of [[p.x0 + 1, p.z0 + 1], [p.x1 - 1, p.z0 + 1], [p.x0 + 1, p.z1 - 1], [p.x1 - 1, p.z1 - 1]]) lamp(x, z);
+
+    for (const mesh of all) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
   }
 
   // The building: a floor and four outer walls, resized by moving and scaling.
