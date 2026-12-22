@@ -1253,7 +1253,7 @@ const SIGHTING_SELECT = `SELECT s.*, o.name, o.identifier, o.kind, o.archived FR
 
 const VISIT_MINUTES = 10;
 
-export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60, everyPicture = false } = {}) {
+export function listSightings({ ownerId, objectId, cameraId, kind, since = null, until = null, limit = 60, everyPicture = false } = {}) {
   const where = ['o.owner_id = ?', LISTED];
   const args = [ownerId];
   if (objectId) { where.push('s.object_id = ?'); args.push(objectId); }
@@ -1266,6 +1266,9 @@ export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60, e
   }
   if (cameraId) { where.push('s.camera_id = ?'); args.push(cameraId); }
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
+  // A time window (ISO times), e.g. one day for the Recordings panel.
+  if (since && !Number.isNaN(Date.parse(since))) { where.push('s.seen_at >= ?'); args.push(new Date(since).toISOString()); }
+  if (until && !Number.isNaN(Date.parse(until))) { where.push('s.seen_at < ?'); args.push(new Date(until).toISOString()); }
   const sql = `${SIGHTING_SELECT} WHERE ${where.join(' AND ')}
                ORDER BY s.seen_at DESC LIMIT ?`;
   return db.prepare(sql).all(...args, Math.min(Number(limit) || 60, 200)).map(sightingRow);
@@ -1586,7 +1589,8 @@ export function ackAlerts(ownerId, ids, all = false) {
 
 export function counts(ownerId) {
   return {
-    objects: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND sightings >= ? AND named = 0 AND archived = 0').get(ownerId, MIN_SIGHTINGS).n,
+    // "Needs review": the same objects the Detections page lists unnamed.
+    objects: db.prepare(`SELECT COUNT(*) AS n FROM objects o WHERE o.owner_id = ? AND ${LISTED} AND o.named = 0 AND o.archived = 0`).get(ownerId).n,
     tracked: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 0').get(ownerId).n,
     archived: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 1').get(ownerId).n,
     sightings: db.prepare(`SELECT COUNT(*) AS n FROM sightings s JOIN objects o ON o.id = s.object_id WHERE o.owner_id = ? AND ${LISTED}`).get(ownerId).n,

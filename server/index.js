@@ -481,6 +481,8 @@ app.get('/api/sightings', (req, res) => {
     objectId: typeof req.query.objectId === 'string' ? req.query.objectId : null,
     cameraId: typeof req.query.cameraId === 'string' ? req.query.cameraId : null,
     kind: typeof req.query.kind === 'string' ? req.query.kind : null,
+    since: typeof req.query.since === 'string' ? req.query.since : null,
+    until: typeof req.query.until === 'string' ? req.query.until : null,
     limit: req.query.limit,
   }));
 });

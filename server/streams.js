@@ -150,7 +150,8 @@ class StreamManager {
   status(id, variant = 'grid') {
     const entry = this.procs.get(this.key(id, variant));
     if (!entry) return { state: 'stopped' };
-    return { state: entry.status, lastError: entry.lastError || null };
+    // `since`: when it went offline, so the page can say "Offline since 8:41 AM".
+    return { state: entry.status, lastError: entry.lastError || null, since: entry.errorSince || null };
   }
 
   // Mark a stream as being watched (called on every playlist/segment fetch).
@@ -274,6 +275,7 @@ class StreamManager {
         entry.status = 'live';
         entry.restarts = 0;
         entry.lastError = null;
+        entry.errorSince = null;
         clearInterval(readyCheck);
       }
     }, 400);
@@ -293,6 +295,7 @@ class StreamManager {
 
   #failed(entry, message) {
     if (entry.stopped) return;
+    if (entry.status !== 'error' || !entry.errorSince) entry.errorSince = Date.now();
     entry.status = 'error';
     entry.lastError = message;
     // Exponential backoff: 2s, 4s, 8s ... capped at 60s.
