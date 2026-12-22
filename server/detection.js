@@ -1,10 +1,12 @@
 // Periodically grabs one frame from each enabled camera, runs local object
 // detection, and writes sightings/alerts to SQLite.
 import { spawn } from 'node:child_process';
+import sharp from 'sharp';
 import path from 'node:path';
 import { getCameras } from './store.js';
 import { gridUrl, isTest, mediaClipPath } from './cameras.js';
-import { detect, loadModels, modelStatus } from './detector.js';
+import { detect, facesInStill, loadModels, modelStatus } from './detector.js';
+import { hasCardAccess, snapshot as cameraStill } from './reolink.js';
 import {
   MIN_SIGHTINGS, getSetting, setSetting, findMatch, findReviewCandidate,
   getObject, getFacelessObject, listLastSeen, createObject, updateObjectSignature, recordSighting, saveSnapshot,
@@ -34,6 +36,20 @@ const CAPTURE_TIMEOUT_MS = 15_000;
 // whose face could not be seen when they turn away.
 const RECOGNISED_MS = 60_000;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+// While someone is in view, faces are looked for in the camera's 4K still: up
+// to this many, one about every second, stopping early once enough faces were
+// found or nobody has been seen for a while. People often look down or away: a
+// man reading his phone in the parking lot showed his face in 2 of 23 seconds.
+const STILLS_PER_VISIT = 40;
+const STILL_GAP_MS = 1000;
+const FACES_PER_VISIT = 4;
+const PERSON_GONE_MS = 10_000;
+// A vehicle only gets a record of its own from a picture this sure and this
+// large. On the owner's cameras everything less sure was a bin, a blur or part
+// of a fence (all at most 0.46), the real vehicles 0.48 and up. Less sure
+// pictures still count for a vehicle that is already known.
+const NEW_VEHICLE_CONFIDENCE = 0.5;
+const NEW_VEHICLE_MIN = [24, 16];
 
 function redact(text) {
   return String(text).replace(/(\w+:\/\/)[^@\s/]+@/g, '$1***@');
@@ -97,6 +113,18 @@ function captureFrame(camera) {
   });
 }
 
+// Two accounts may watch the same camera; they share one still a second.
+const stills = new Map(); // camera address -> { at, picture }
+function sharedStill(camera) {
+  const key = `${camera.host}:${camera.apiPort}`;
+  const cached = stills.get(key);
+  if (cached && Date.now() - cached.at < 900) return cached.picture;
+  const picture = cameraStill(camera);
+  stills.set(key, { at: Date.now(), picture });
+  picture.catch(() => stills.delete(key));
+  return picture;
+}
+
 export class DetectionLoop {
   constructor() {
     this.timer = null;
@@ -114,6 +142,9 @@ export class DetectionLoop {
     this.working = new Set(); // cameras being checked right now
     this.frameAt = new Map(); // camera id -> time of the last picture checked
     this.line = Promise.resolve(); // detection runs on one picture at a time
+    this.people = new Map(); // camera id -> where people were last seen, and when
+    this.hunting = new Set(); // cameras whose 4K stills are being searched for faces
+    this.stillFailedAt = new Map(); // camera id -> when its still last failed
   }
 
   get enabled() {
@@ -210,6 +241,7 @@ export class DetectionLoop {
     const present = new Set();
     this.present.set(camera.id, { at: now, ids: present });
     this.parked.beginScan(camera.id, now);
+    const people = [];
     for (const item of found) {
       if (item.weak) {
         this.parked.stillThere(camera.id, item, now);
@@ -220,9 +252,64 @@ export class DetectionLoop {
       const group = item.faceless ? 'person' : 'animal';
       if ((item.faceless || item.kind === 'cat' || item.kind === 'dog')
         && !this.visitors.seen(camera.id, group, item, now)) continue;
+      if (item.faceless) people.push(item);
       if (item.faceless && now - (this.recognisedAt.get(camera.id) ?? -Infinity) < RECOGNISED_MS) continue;
       this.detections += 1;
       await this.save(camera, item, now, before, present);
+    }
+    if (people.length) {
+      this.people.set(camera.id, {
+        at: Date.now(),
+        places: people.map(({ bbox: [x, y, w, h], frameWidth: fw, frameHeight: fh }) => [x / fw, y / fh, w / fw, h / fh]),
+      });
+      this.findFaces(camera);
+    }
+  }
+
+  // Someone is in view whose face the small picture cannot show: look for it in
+  // the camera's 4K stills for as long as they stay.
+  async findFaces(camera) {
+    if (this.hunting.has(camera.id) || !hasCardAccess(camera)) return;
+    if (Date.now() - (this.stillFailedAt.get(camera.id) ?? -Infinity) < 60_000) return;
+    this.hunting.add(camera.id);
+    try {
+      let faces = 0;
+      for (let i = 0; i < STILLS_PER_VISIT && faces < FACES_PER_VISIT; i += 1) {
+        const seen = this.people.get(camera.id);
+        if (!seen || Date.now() - seen.at > PERSON_GONE_MS) break;
+        const started = Date.now();
+        let still;
+        try {
+          still = await sharedStill(camera);
+        } catch (err) {
+          this.stillFailedAt.set(camera.id, Date.now());
+          console.warn(`No 4K still from ${camera.name}: ${err.message}`);
+          break;
+        }
+        const job = this.line.then(async () => {
+          // The small picture is a few seconds behind, and someone walking has
+          // moved on since: find them in the still itself, where they are now.
+          const preview = await sharp(still).resize(640).jpeg({ quality: 85 }).toBuffer();
+          const people = (await detect(preview)).filter((d) => d.kind === 'person' && !d.weak)
+            .map(({ bbox: [x, y, w, h], frameWidth: fw, frameHeight: fh }) => [x / fw, y / fh, w / fw, h / fh]);
+          const found = await facesInStill(still, people.length ? people : seen.places);
+          const at = Date.now();
+          const present = new Set();
+          for (const item of found) {
+            this.recognisedAt.set(camera.id, at);
+            this.detections += 1;
+            await this.save(camera, item, at, new Set(), present);
+          }
+          return found.length;
+        });
+        this.line = job.catch(() => {});
+        faces += await job;
+        await new Promise((resolve) => { setTimeout(resolve, Math.max(0, STILL_GAP_MS - (Date.now() - started))); });
+      }
+    } catch (err) {
+      console.warn(`Face search failed for ${camera.name}: ${err.message}`);
+    } finally {
+      this.hunting.delete(camera.id);
     }
   }
 
@@ -244,6 +331,11 @@ export class DetectionLoop {
       : findMatch(owner, item.kind, item.embedding, item.fingerprint, elsewhere);
     // A weak face match to an already-named person becomes a fresh object so it
     // appears on the Detections page again instead of being silently absorbed.
+    if (!match && isVehicle(item.kind) && (item.confidence < NEW_VEHICLE_CONFIDENCE
+      || item.bbox[2] < NEW_VEHICLE_MIN[0] || item.bbox[3] < NEW_VEHICLE_MIN[1])) {
+      this.parked.stillThere(camera.id, item, now);
+      return;
+    }
     const candidate = match ? null : findReviewCandidate(owner, item.kind, item.embedding, item.fingerprint);
     const object = match
       ? match.object

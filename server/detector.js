@@ -253,10 +253,10 @@ function faceForPerson(personBox, faces) {
   return best;
 }
 
-function paddedFace(box, width, height) {
+function paddedFace(box, width, height, padding = FACE_PADDING) {
   const [x, y, w, h] = box;
-  const padX = Math.round(w * FACE_PADDING);
-  const padY = Math.round(h * FACE_PADDING);
+  const padX = Math.round(w * padding);
+  const padY = Math.round(h * padding);
   const left = Math.max(0, x - padX);
   const top = Math.max(0, y - padY);
   const right = Math.min(width, x + w + padX);
@@ -264,10 +264,11 @@ function paddedFace(box, width, height) {
   return { left, top, width: right - left, height: bottom - top };
 }
 
-async function faceEmbedding(session, buffer, box) {
+// `image` is the picture as JPEG bytes or an already decoded sharp image.
+async function faceEmbedding(session, image, box) {
   if (!session) return null;
   const [x, y, w, h] = box;
-  const raw = await sharp(buffer)
+  const raw = await (Buffer.isBuffer(image) ? sharp(image) : image)
     .extract({ left: x, top: y, width: w, height: h })
     .resize(112, 112, { fit: 'fill' })
     .removeAlpha().raw().toBuffer();
@@ -277,6 +278,59 @@ async function faceEmbedding(session, buffer, box) {
   const norm = Math.sqrt(values.reduce((sum, v) => sum + v * v, 0)) || 1;
   return values.map((v) => v / norm);
 }
+
+// The cameras' small picture shows a person at the gate about 20x40 pixels, so
+// their face is a few pixels and can never be recognised. Faces are looked for
+// in the camera's full 4K still instead, around where the small picture saw
+// someone. `places` are boxes as fractions of the picture. Returns one item per
+// clear face, like detect() does for a face it finds.
+const STILL_FACE_CONFIDENCE = 0.6;
+const STILL_FACE_MIN = 28; // pixels: smaller faces give unreliable identities
+export async function facesInStill(buffer, places) {
+  const { face, faceEmbed } = await loadModels();
+  if (!face || !faceEmbed || !places.length) return [];
+  const { data, info } = await sharp(buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const picture = () => sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } });
+  const { width: frameWidth, height: frameHeight } = info;
+  const found = [];
+  for (const [fx, fy, fw, fh] of places) {
+    // They may have walked on since the small picture: look a bit wider.
+    const x = fx * frameWidth; const y = fy * frameHeight;
+    const w = fw * frameWidth; const h = fh * frameHeight;
+    const left = Math.max(0, Math.round(x - w * 0.75));
+    const top = Math.max(0, Math.round(y - h * 0.3));
+    const right = Math.min(frameWidth, Math.round(x + w * 1.75));
+    const bottom = Math.min(frameHeight, Math.round(y + h));
+    if (right - left < 16 || bottom - top < 16) continue;
+    const region = { left, top, width: right - left, height: bottom - top };
+    const meta = { width: region.width, height: region.height, scale: Math.max(region.width, region.height) / INPUT };
+    const fitWidth = Math.max(1, Math.min(INPUT, Math.round(region.width / meta.scale)));
+    const fitHeight = Math.max(1, Math.min(INPUT, Math.round(region.height / meta.scale)));
+    const raw = await picture().extract(region).resize(fitWidth, fitHeight, { fit: 'fill' })
+      .extend({ right: INPUT - fitWidth, bottom: INPUT - fitHeight, background: '#727272' })
+      .raw().toBuffer();
+    const tensor = new ort.Tensor('float32', nchw(raw, INPUT, INPUT), [1, 3, INPUT, INPUT]);
+    const faces = (await findFaces(face, tensor, meta))
+      .filter((f) => f.confidence >= STILL_FACE_CONFIDENCE
+        && f.box[2] >= STILL_FACE_MIN && f.box[3] >= STILL_FACE_MIN);
+    if (!faces.length) continue;
+    const best = faces.sort((a, b) => b.confidence - a.confidence)[0];
+    const box = [best.box[0] + left, best.box[1] + top, best.box[2], best.box[3]];
+    if (found.some((other) => iou(centred(other.bbox), centred(box)) > 0.3)) continue; // same face twice
+    const embedding = await faceEmbedding(faceEmbed, picture(), box);
+    // Head and shoulders, large enough to see who it is on the Detections page.
+    const view = paddedFace(box, frameWidth, frameHeight, 0.6);
+    const snapshot = await picture().extract(view)
+      .resize({ width: Math.max(view.width, 192), withoutEnlargement: false }).jpeg({ quality: 88 }).toBuffer();
+    found.push({
+      kind: 'person', confidence: best.confidence, bbox: box, snapshot,
+      fingerprint: null, embedding, frameWidth, frameHeight, still: true,
+    });
+  }
+  return found;
+}
+
+const centred = ([x, y, w, h]) => [x + w / 2, y + h / 2, w, h];
 
 // Enough of the surroundings to see who it is and what they are doing.
 function surroundings([x, y, w, h], width, height) {

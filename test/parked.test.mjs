@@ -52,7 +52,7 @@ async function scan(...items) {
 }
 const minutes = (n) => { now += n * 60_000; };
 function records() {
-  const rows = db.listSightings({ ownerId: 1, cameraId: camera.id, limit: 200 });
+  const rows = db.listSightings({ ownerId: 1, cameraId: camera.id, limit: 200, everyPicture: true });
   return { sightings: rows.length, vehicles: new Set(rows.map((r) => r.objectId)).size };
 }
 
@@ -119,4 +119,29 @@ test('an archived parked car stays quiet', async () => {
   db.setObjectArchived(objectId, 1, true);
   for (let i = 0; i < 10; i += 1) await scan(seen(at(200), view(car)));
   assert.deepEqual(records(), { sightings: 3, vehicles: 1 });
+});
+
+test('a car that pulls forward into its space stays one car, even behind a pole', async () => {
+  const car = look();
+  for (let i = 0; i < 3; i += 1) await scan(seen([114, 70, 168, 77], view(car)));
+  minutes(2);
+  // Moved left behind a pole: the place overlaps only half, the look is lost.
+  const cut = look();
+  for (let i = 0; i < 3; i += 1) await scan(seen([73, 71, 153, 74], view(cut)));
+  assert.equal(records().vehicles, 1);
+});
+
+test('a different car in a space left an hour ago is not the old one', async () => {
+  const first = look();
+  const second = look();
+  for (let i = 0; i < 3; i += 1) await scan(seen([300, 70, 168, 77], view(first)));
+  minutes(60);
+  for (let i = 0; i < 3; i += 1) await scan(seen([260, 71, 153, 74], view(second)));
+  assert.equal(records().vehicles, 2);
+});
+
+test('an unsure blur never becomes a vehicle of its own', async () => {
+  const blur = () => ({ ...seen([45, 70, 18, 19], look()), confidence: 0.4 });
+  for (let i = 0; i < 20; i += 1) await scan(blur());
+  assert.equal(records().vehicles, 0);
 });

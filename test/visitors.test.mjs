@@ -46,7 +46,9 @@ test('someone walking up without a visible face alerts at once', async () => {
   await scan(body(150));
   assert.deepEqual(alerts().map((a) => a.message), ['A person showed up in camera Yard']);
   assert.equal(db.counts(owner).unreadAlerts, 1);
-  assert.equal(db.listSightings({ ownerId: owner }).length, 1);
+  // Nobody can be named from it, so it is not listed with the detected objects.
+  assert.equal(db.listSightings({ ownerId: owner }).length, 0);
+  assert.equal(db.listObjects(owner, 'person', true).length, 0);
 });
 
 test('someone clearly seen in a single picture is enough', async () => {
@@ -62,7 +64,6 @@ test('each later visit is an alert of its own, also after a restart', async () =
   }
   db.consolidateAlerts();
   assert.equal(alerts().length, 3);
-  assert.equal(db.listObjects(owner, 'person', true).length, 1);
 });
 
 test('a thing that looks like a person but never moves stays quiet', async () => {

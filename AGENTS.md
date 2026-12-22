@@ -229,14 +229,44 @@ Looks are compared with `outline()` in `detector.js` (edges, no colour or
 brightness): it keeps 73% of true pairs at 1% false ones, the re-ID model 31%.
 Very unsure detections (0.15-0.35, `weak`) are never recorded, but show that a
 parked vehicle is still there. Remembered for 72 hours, also across restarts.
-Moving the camera or zooming resets all places. Known limit: the same car parked
-in another place usually becomes a new object.
+Moving the camera or zooming resets all places. A car seen in the last 3 minutes
+close by (overlap 0.3 with a similar look, or 0.45 without: a pole may cut
+across it) that is not in the picture has just moved: an SUV pulling forward
+into its space was filed as two cars. Known limit: the same car parked somewhere
+else later usually becomes a new object.
 
-**People without a visible face are reported too** (`faceless`). Requiring a face
-hid a person walking up to the owner's gate, and on a 640x360 picture faces are
-only a few pixels. They all go into one record per account, "Person, face not
-visible", which alerts on every visit (not after three sightings, not folded
-together) and cannot be named; archiving it turns those alerts off. They, and
+**A vehicle only gets a record of its own from a picture at least 0.5 sure** and
+24x16 pixels or larger (`NEW_VEHICLE_CONFIDENCE` in `detection.js`). On the
+owner's cameras every false "car" (a recycling bin, blurs, a row of bins as a
+bus) was 0.46 or less, the real ones 0.48 and up; 941 car records were made in
+one day before this. Less sure pictures still count for a known vehicle.
+
+**Recent sightings shows one picture per visit**: a new object's first three
+sightings are recorded seconds apart (so it can be named soon), and the list
+hides a sighting when the same object was seen again by that camera within 10
+minutes. An object's own history (`objectId`) still has every picture.
+
+**Faces come from the camera's 4K still, not the small picture.** The point of
+detection, in the owner's words: name people, and be alerted when a named person
+comes. On the 640x360 grid picture a person at the gate is about 20x40 pixels and
+their face 3-4, so no face was ever recognised. When the grid picture shows a
+person, `findFaces` in `detection.js` asks a Reolink camera with a card access
+port for its 4K still (`Snap`, about 0.7s) about once a second while they stay
+(at most 40 stills or 4 faces a visit). The person is found again in the still
+(the small picture is seconds behind), and `facesInStill` in `detector.js` looks
+for a face there. Faces under 28 pixels or less than 0.6 sure are not used. On
+the owner's footage a woman walking away showed no face and a man reading his
+phone showed one in 2 of 23 seconds, so faces depend on people facing the camera.
+Bins and blurs filed as vehicles before the 0.5 rule are left out of the list
+unless named (`LISTED`). Two accounts watching one camera share its stills.
+Cameras without card access only get faces the grid picture happens to show.
+
+**People without a visible face alert, but are not listed** (`faceless`).
+Requiring a face hid a person walking up to the owner's gate. They all go into
+one record per account, "Person, face not visible", which alerts on every visit
+(not after three sightings, not folded together). It never appears in Detected
+objects or Recent sightings (`LISTED` in `database.js`): those are for naming,
+and the owner does not want anyone there who cannot be told apart. They, and
 cats and dogs, only count once seen to move (`server/visitors.js`), because things
 that never move are scenery: sunlight on a door frame was recorded as three cats.
 

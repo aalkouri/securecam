@@ -39,6 +39,14 @@ const AWAY_MS = 10 * 60 * 1000;
 // Back in its place after longer, it is the same vehicle returning.
 export const REMEMBER_MS = 72 * 60 * 60 * 1000;
 const PASSING_MS = 60 * 60 * 1000;
+// A car pulling into its space stops in a slightly different place each time.
+// One seen moments ago, close by and as large, is the same car that moved on:
+// on the owner's camera an SUV moved forward behind a pole (overlap 0.52) and
+// was taken for a second car.
+const MOVED_MS = 3 * 60 * 1000;
+const MOVED_OVERLAP = 0.3; // with a similar look
+const MOVED_CLOSE = 0.45; // looks need not agree (a pole may cut across it)
+const MOVED_SIZE = 0.6;
 
 export const isVehicle = (kind) => VEHICLES.has(kind);
 
@@ -81,6 +89,12 @@ function looksKnown(spot, item, now) {
     if (outline !== null || (whole !== null && !item.outline)) compared = true;
   }
   return !compared;
+}
+
+// At least a little like one of the ways it looked; nothing to compare is no.
+function looksAlike(spot, item) {
+  return spot.looks.some((look) => similar(look.outline, item.outline, LIKE_OUTLINE)
+    || similar(look.embedding, item.embedding, LIKE_LOOK));
 }
 
 export class ParkedVehicles {
@@ -134,7 +148,7 @@ export class ParkedVehicles {
   // whether it was there all along. Null when it is not a known one.
   match(cameraId, item, now) {
     const spot = this.nearest(cameraId, item.bbox);
-    if (!spot) return null;
+    if (!spot) return this.moved(cameraId, item, now);
     const { scan } = this.cameras.get(cameraId);
     const known = looksKnown(spot, item, now);
     const parked = spot.hits >= PARKED_HITS;
@@ -152,6 +166,24 @@ export class ParkedVehicles {
     const stayed = !spot.returned || spot.strangers > 0;
     if (!spot.strangers) spot.returned = false;
     return { objectId: spot.objectId, stayed };
+  }
+
+  // A vehicle seen moments ago close to here, and not in this picture, that
+  // has simply moved a little.
+  moved(cameraId, item, now) {
+    const camera = this.cameras.get(cameraId);
+    let best = null;
+    for (const spot of camera.spots) {
+      if (spot.scan === camera.scan || now - spot.seenAt > MOVED_MS) continue;
+      for (const box of spot.boxes) {
+        const { score } = overlap(box, item.bbox);
+        const [small, large] = [box[2] * box[3], item.bbox[2] * item.bbox[3]].sort((x, y) => x - y);
+        if (score < MOVED_OVERLAP || small / large < MOVED_SIZE) continue;
+        if (score < MOVED_CLOSE && !looksAlike(spot, item)) continue;
+        if (!best || score > best.score) best = { spot, score };
+      }
+    }
+    return best ? { objectId: best.spot.objectId, stayed: true } : null;
   }
 
   remember(cameraId, objectId, item, now) {

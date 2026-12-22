@@ -776,8 +776,16 @@ export function ensureCameraPlacements(cameras = []) {
   return result;
 }
 
-// What may be shown: seen more than twice, or a person whose face was not visible.
+// Which alerts may be shown: for something seen more than twice, or a person
+// whose face was not visible.
 const SHOWN = `(o.sightings >= ${MIN_SIGHTINGS} OR (o.faceless = 1 AND o.sightings > 0))`;
+// Detected objects and sightings are for naming, so they leave out the record of
+// people whose face was not visible: nobody can be named from that.
+// Vehicles made before the 0.5 rule in detection.js from nothing surer (bins,
+// blurs) are left out too, unless someone named them.
+const LISTED = `(o.sightings >= ${MIN_SIGHTINGS} AND o.faceless = 0
+  AND (o.named = 1 OR o.kind NOT IN ('car', 'truck', 'bus', 'motorcycle', 'bicycle')
+    OR EXISTS (SELECT 1 FROM sightings x WHERE x.object_id = o.id AND x.confidence >= 0.5)))`;
 
 function objectRow(row) {
   if (!row) return null;
@@ -820,7 +828,7 @@ const LATEST = `o.*,
 // matches to a named person) appear in the default naming view. `all` includes
 // named objects; `archived` switches to the archive instead of active objects.
 export function listObjects(ownerId, kind, all = false, archived = false) {
-  const where = ['o.owner_id = ?', SHOWN, 'o.archived = ?'];
+  const where = ['o.owner_id = ?', LISTED, 'o.archived = ?'];
   const args = [ownerId, archived ? 1 : 0];
   if (!all) where.push('o.named = 0');
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
@@ -1243,10 +1251,19 @@ function sightingRow(row) {
 const SIGHTING_SELECT = `SELECT s.*, o.name, o.identifier, o.kind, o.archived FROM sightings s
                          JOIN objects o ON o.id = s.object_id`;
 
-export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60 } = {}) {
-  const where = ['o.owner_id = ?', SHOWN];
+const VISIT_MINUTES = 10;
+
+export function listSightings({ ownerId, objectId, cameraId, kind, limit = 60, everyPicture = false } = {}) {
+  const where = ['o.owner_id = ?', LISTED];
   const args = [ownerId];
   if (objectId) { where.push('s.object_id = ?'); args.push(objectId); }
+  // The list of everything shows one picture per visit: a new object's first
+  // pictures are taken seconds apart and would otherwise fill it with copies.
+  else if (!everyPicture) {
+    where.push(`NOT EXISTS (SELECT 1 FROM sightings n WHERE n.object_id = s.object_id
+      AND n.camera_id = s.camera_id AND n.seen_at > s.seen_at
+      AND n.seen_at <= strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+${VISIT_MINUTES} minutes'))`);
+  }
   if (cameraId) { where.push('s.camera_id = ?'); args.push(cameraId); }
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
   const sql = `${SIGHTING_SELECT} WHERE ${where.join(' AND ')}
@@ -1572,7 +1589,7 @@ export function counts(ownerId) {
     objects: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND sightings >= ? AND named = 0 AND archived = 0').get(ownerId, MIN_SIGHTINGS).n,
     tracked: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 0').get(ownerId).n,
     archived: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 1').get(ownerId).n,
-    sightings: db.prepare(`SELECT COUNT(*) AS n FROM sightings s JOIN objects o ON o.id = s.object_id WHERE o.owner_id = ? AND ${SHOWN}`).get(ownerId).n,
+    sightings: db.prepare(`SELECT COUNT(*) AS n FROM sightings s JOIN objects o ON o.id = s.object_id WHERE o.owner_id = ? AND ${LISTED}`).get(ownerId).n,
     alerts: db.prepare(`SELECT COUNT(*) AS n FROM alerts a JOIN objects o ON o.id = a.object_id WHERE o.owner_id = ? AND ${SHOWN}`).get(ownerId).n,
     unreadAlerts: db.prepare(`SELECT COUNT(*) AS n FROM alerts a JOIN objects o ON o.id = a.object_id WHERE o.owner_id = ? AND a.ack = 0 AND ${SHOWN}`).get(ownerId).n,
   };
