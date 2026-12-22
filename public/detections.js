@@ -204,14 +204,17 @@ async function setupHeader() {
   accountBar.show(me);
   const userMenu = $('user-menu');
   if (userMenu) {
-    userMenu.innerHTML = `<option value="" selected>${esc(me.user)}</option><option value="signout">Sign out</option>`;
+    userMenu.innerHTML = `<option value="" selected>${esc(me.user)}</option>`
+      + '<option value="archives">Archives</option><option value="signout">Sign out</option>';
     userMenu.value = '';
     userMenu.addEventListener('change', async () => {
-      if (userMenu.value === 'signout') {
+      const choice = userMenu.value;
+      userMenu.value = '';
+      if (choice === 'archives') {
+        location.href = '/#archives'; // the archives open on the dashboard
+      } else if (choice === 'signout') {
         try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
         location.replace('/login.html');
-      } else {
-        userMenu.value = '';
       }
     });
   }

@@ -10,7 +10,6 @@
   <header>
     <a class="brand" href="/"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</a>
     <div class="actions">
-      <button id="archive-btn" title="Browse archived alert clips">Archives</button>
       <div class="alerts-wrap" id="alerts-wrap">
         <button id="alerts-btn" aria-expanded="false" aria-controls="alerts-dropdown">
           Alerts <span class="alert-count hidden" id="alert-count">0</span>
@@ -26,11 +25,6 @@
       <a class="detection-button" href="/detections.html" title="Name and review detected objects">
         Detection <span class="detection-count hidden" id="detection-count">0</span>
       </a>
-      <div class="layout-toggle" id="layout-toggle" aria-label="Grid columns">
-        <button data-cols="1" title="1 column">1</button>
-        <button data-cols="2" title="2 columns">2</button>
-        <button data-cols="3" title="3 columns">3</button>
-      </div>
       <button class="primary" id="add-btn">+ Add camera</button>
       <select id="header-building" class="header-select" aria-label="Building"></select>
       <select id="user-menu" class="header-select" aria-label="Account menu"></select>

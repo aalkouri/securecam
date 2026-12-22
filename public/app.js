@@ -157,20 +157,6 @@ function play(video, src) {
   };
 }
 
-// ---------- layout ----------
-const layoutToggle = document.getElementById('layout-toggle');
-function setCols(cols) {
-  grid.style.setProperty('--cols', cols);
-  localStorage.setItem('securecam.cols', cols);
-  for (const b of layoutToggle.querySelectorAll('button')) {
-    b.classList.toggle('active', b.dataset.cols === String(cols));
-  }
-}
-layoutToggle.addEventListener('click', (e) => {
-  if (e.target.dataset.cols) setCols(e.target.dataset.cols);
-});
-setCols(localStorage.getItem('securecam.cols') || 2);
-
 // ---------- tiles ----------
 function renderStatus(tile) {
   const { camera } = tile;
@@ -1387,7 +1373,6 @@ clipVideo.addEventListener('error', () => {
 });
 
 // ---------- archived alert clips ----------
-const archiveBtn = document.getElementById('archive-btn');
 const archiveModal = document.getElementById('archive-modal');
 const archiveDays = document.getElementById('archive-days');
 const archiveClips = document.getElementById('archive-clips');
@@ -1445,7 +1430,6 @@ async function selectArchiveDay(date) {
   }
 }
 
-archiveBtn.addEventListener('click', openArchives);
 archiveClose.addEventListener('click', closeArchives);
 archiveModal.addEventListener('click', (e) => { if (e.target === archiveModal) closeArchives(); });
 archiveDays.addEventListener('click', (e) => {
@@ -1530,17 +1514,22 @@ document.getElementById('admin-picker-open').addEventListener('click', () => {
 
 const dashboardActive = () => !document.body.classList.contains('admin-picking');
 
+// The account menu (the email address in the top bar): the alert archives
+// and signing out.
 function setupUserMenu(name) {
   const select = document.getElementById('user-menu');
   if (!select) return;
-  select.innerHTML = `<option value="" selected>${esc(name || '')}</option><option value="signout">Sign out</option>`;
+  select.innerHTML = `<option value="" selected>${esc(name || '')}</option>`
+    + '<option value="archives">Archives</option><option value="signout">Sign out</option>';
   select.value = '';
   select.addEventListener('change', async () => {
-    if (select.value === 'signout') {
+    const choice = select.value;
+    select.value = '';
+    if (choice === 'archives') {
+      openArchives();
+    } else if (choice === 'signout') {
       try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
       location.replace('/login.html');
-    } else {
-      select.value = '';
     }
   });
 }
@@ -1561,6 +1550,11 @@ async function boot() {
   } catch { /* openDialog retries when needed */ }
   refresh();
   pollAlerts();
+  // "Archives" in the account menu of another page links here.
+  if (location.hash === '#archives') {
+    history.replaceState(null, '', location.pathname + location.search);
+    openArchives();
+  }
 }
 
 setInterval(() => { if (dashboardActive()) pollAlerts(); }, 5000);
