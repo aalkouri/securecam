@@ -290,7 +290,7 @@ window.addEventListener('resize', resizeCanvas);
     const cameras = await api('/api/cameras');
     camera = cameras.find((c) => c.id === cameraId);
     if (!camera) throw new Error('Camera not found');
-    titleEl.textContent = `Modify Zone — ${camera.name}`;
+    titleEl.textContent = `Detection area — ${camera.name}`;
     cameraEl.textContent = camera.name;
     playerDestroy = play(video, `/streams/${camera.id}_grid/index.m3u8`);
     await loadObjects();

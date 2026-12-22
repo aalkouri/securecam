@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings — SecureCam</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- The top bar, the same on every signed-in page (nav.js fills it in).
+       Its items are all here from the start, so nothing moves after loading. -->
+  <header class="topbar">
+    <a class="brand" href="/"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</a>
+    <nav class="nav-main" aria-label="Main">
+      <a href="/" data-nav="live"><span class="nav-status" id="nav-status" aria-hidden="true"></span>Live<span class="sr-only" id="nav-status-text"></span></a>
+      <a href="/#alerts" data-nav="alerts" id="alerts-btn" aria-controls="alerts-panel" aria-expanded="false">Alerts <span class="nav-badge hidden" id="alert-count"></span></a>
+      <a href="/#recordings" data-nav="recordings" id="recordings-link">Recordings</a>
+      <a href="/detections.html" data-nav="people">People &amp; vehicles <span class="nav-badge info hidden" id="detection-count"></span></a>
+      <a href="/settings.html" data-nav="settings" aria-current="page">Settings</a>
+      <a href="/help.html" data-nav="help">Help</a>
+    </nav>
+    <div class="nav-tools">
+      <select id="header-building" class="header-select" aria-label="Building"><option value="">Loading…</option></select>
+      <div class="account-menu" id="account-menu">
+        <button type="button" class="account-btn" id="account-btn" aria-haspopup="true" aria-expanded="false" aria-controls="account-dropdown">
+          <span class="avatar" id="account-avatar" aria-hidden="true"></span><span class="account-name skeleton" id="account-name"></span>
+        </button>
+        <div class="account-dropdown hidden" id="account-dropdown">
+          <p class="account-who" id="account-who"></p>
+          <a href="/settings.html">Settings</a>
+          <a href="/settings.html#security">Security</a>
+          <a href="/help.html">Help</a>
+          <button type="button" id="account-signout">Sign out</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <h1>Settings</h1>
+    <nav class="page-toc" aria-label="Settings sections">
+      <a href="#status">Status</a> <a href="#alerts">Smart alerts</a> <a href="#storage">Storage</a>
+      <a href="#privacy">Retention &amp; privacy</a> <a href="#security">Security</a>
+    </nav>
+
+    <section class="panel" id="status" aria-labelledby="status-title">
+      <h2 id="status-title">Status</h2>
+      <p class="status-line">System status: <strong data-system-status>Checking…</strong></p>
+      <ul class="camera-states" id="camera-states"><li class="hint">Loading cameras…</li></ul>
+    </section>
+
+    <section class="panel" id="alerts" aria-labelledby="alerts-title">
+      <h2 id="alerts-title">Smart alerts</h2>
+      <p>How often cameras are checked for people and vehicles, how long repeats are ignored and how
+        often you are alerted are set on the People &amp; vehicles page.</p>
+      <a class="button-link" href="/detections.html#settings">Open alert settings</a>
+    </section>
+
+    <section class="panel" id="storage" aria-labelledby="storage-title">
+      <h2 id="storage-title">Storage</h2>
+      <p class="hint">Recordings stay on each camera's own SD card. When a card is full the camera records over
+        its oldest recordings.</p>
+      <div id="storage-list"><p class="hint">Loading…</p></div>
+    </section>
+
+    <section class="panel" id="privacy" aria-labelledby="privacy-title">
+      <h2 id="privacy-title">Retention &amp; privacy</h2>
+      <ul class="plain-list">
+        <li><strong>Alert clips</strong> (ten seconds around each alert) are kept on this server for 30 days
+          as Saved clips, then removed from it.</li>
+        <li><strong>SD card recordings</strong> stay on the camera. One is copied here only when you play
+          or download it (kept for at most 6 hours so it opens quickly again), or to make the small
+          picture of a camera that is offline.</li>
+        <li><strong>Pictures of people and vehicles</strong> are kept with what was detected. Ignoring an
+          object keeps its history; you can bring it back from Archived.</li>
+        <li><strong>Camera passwords</strong> are stored on this server only and are never shown in
+          your browser, not even to you.</li>
+        <li><strong>Each account sees only its own</strong> cameras, detections and alerts.</li>
+      </ul>
+      <p><button type="button" id="open-saved-clips">Saved clips</button>
+        <a class="button-link secondary" href="/privacy.html">Privacy policy</a></p>
+    </section>
+
+    <section class="panel" id="security" aria-labelledby="security-title">
+      <h2 id="security-title">Security</h2>
+      <p>Signed in as <strong id="security-user">…</strong>.</p>
+      <h3>Watching your cameras from outside your home</h3>
+      <p><strong>Safest: use a VPN</strong> such as Tailscale or WireGuard, so nothing on your router
+        is opened to the internet.</p>
+      <p><strong>Forwarding router ports is risky:</strong> it shows your camera's login to everyone
+        on the internet. If you must, use a long password used nowhere else, keep the camera's firmware
+        up to date, and never forward port 80.</p>
+      <h3>Your password</h3>
+      <p>To change it, sign out and choose “Forgot password?” on the sign-in page; a reset link is
+        emailed to you (if this server sends email).</p>
+      <button type="button" id="security-signout">Sign out</button>
+    </section>
+  </main>
+
+  <!-- Erasing a card: typed confirmation, away from playback. -->
+  <dialog id="erase-dialog" class="confirm-dialog" aria-labelledby="erase-title">
+    <form method="dialog" id="erase-form">
+      <h3 id="erase-title">Erase SD card?</h3>
+      <p id="erase-text"></p>
+      <label for="erase-confirm">Type <strong>ERASE</strong> to confirm</label>
+      <input type="text" id="erase-confirm" autocomplete="off" spellcheck="false">
+      <p class="error" id="erase-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" id="erase-cancel">Cancel</button>
+        <button type="submit" class="danger" id="erase-go" disabled>Erase card</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/nav.js"></script>
+  <script src="/account-bar.js"></script>
+  <script src="/settings.js"></script>
+</body>
+</html>

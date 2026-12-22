@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Help — SecureCam</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- The top bar, the same on every signed-in page (nav.js fills it in).
+       Its items are all here from the start, so nothing moves after loading. -->
+  <header class="topbar">
+    <a class="brand" href="/"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</a>
+    <nav class="nav-main" aria-label="Main">
+      <a href="/" data-nav="live"><span class="nav-status" id="nav-status" aria-hidden="true"></span>Live<span class="sr-only" id="nav-status-text"></span></a>
+      <a href="/#alerts" data-nav="alerts" id="alerts-btn" aria-controls="alerts-panel" aria-expanded="false">Alerts <span class="nav-badge hidden" id="alert-count"></span></a>
+      <a href="/#recordings" data-nav="recordings" id="recordings-link">Recordings</a>
+      <a href="/detections.html" data-nav="people">People &amp; vehicles <span class="nav-badge info hidden" id="detection-count"></span></a>
+      <a href="/settings.html" data-nav="settings">Settings</a>
+      <a href="/help.html" data-nav="help" aria-current="page">Help</a>
+    </nav>
+    <div class="nav-tools">
+      <select id="header-building" class="header-select" aria-label="Building"><option value="">Loading…</option></select>
+      <div class="account-menu" id="account-menu">
+        <button type="button" class="account-btn" id="account-btn" aria-haspopup="true" aria-expanded="false" aria-controls="account-dropdown">
+          <span class="avatar" id="account-avatar" aria-hidden="true"></span><span class="account-name skeleton" id="account-name"></span>
+        </button>
+        <div class="account-dropdown hidden" id="account-dropdown">
+          <p class="account-who" id="account-who"></p>
+          <a href="/settings.html">Settings</a>
+          <a href="/settings.html#security">Security</a>
+          <a href="/help.html">Help</a>
+          <button type="button" id="account-signout">Sign out</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page help">
+    <h1>Help</h1>
+
+    <section class="panel">
+      <h2>Is everything OK?</h2>
+      <p>The dot next to <strong>Live</strong> in the top bar is green when every camera is working,
+        amber while one is connecting and red when one is offline. Settings → Status lists each camera.</p>
+      <dl class="plain-dl">
+        <dt>Live • ~2s delay</dt><dd>The picture is moving and about two seconds behind real time.</dd>
+        <dt>Connecting… 5s</dt><dd>SecureCam is reaching the camera. It usually takes a few seconds.</dd>
+        <dt>Offline since 8:41 AM</dt><dd>The camera stopped answering then. SecureCam keeps trying on its
+          own; <em>Retry now</em> tries straight away. Check the camera's power and network cable.</dd>
+        <dt>Camera off</dt><dd>Turned off in its settings (✎ on the main feed).</dd>
+      </dl>
+    </section>
+
+    <section class="panel">
+      <h2>Finding a recording</h2>
+      <ol>
+        <li>Choose <strong>Recordings</strong> in the top bar. It opens today's recordings from the
+          camera's SD card.</li>
+        <li>Recordings are grouped by hour, newest first. The pictures show who was seen in that hour:
+          click one to play the recording from that moment.</li>
+        <li>Use ‹ and › or the date to go to another day. ⤓ downloads the original.</li>
+      </ol>
+      <p class="hint">Recordings need a Reolink camera with an SD card and its recordings access port filled
+        in (✎ → Advanced options).</p>
+    </section>
+
+    <section class="panel">
+      <h2>Alerts and People &amp; vehicles</h2>
+      <p>When a person, vehicle or animal shows up, you get an alert. Open <strong>Alerts</strong> to see
+        them, people first; filter by People, Vehicles or Unread, or search by name or camera.</p>
+      <p>On <strong>People &amp; vehicles</strong>, <em>Needs review</em> lists what was seen but not yet
+        named. Name the ones you know, so alerts say “Dad at Front door”. Press <em>Ignore</em> on anything
+        you don't care about (you can undo it, or bring it back from Archived).</p>
+    </section>
+
+    <section class="panel">
+      <h2>Saved clips, retention and privacy</h2>
+      <p>Each alert keeps a ten-second clip. Every night the day's clips are saved and kept for 30 days.
+        See Settings → Retention &amp; privacy for everything that is kept and for how long.</p>
+    </section>
+  </main>
+
+  <script src="/nav.js"></script>
+  <script src="/account-bar.js"></script>
+</body>
+</html>
