@@ -8,8 +8,8 @@
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     })[c]);
   }
-  const when = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
-  const pct = (n) => `${Math.round((Number(n) || 0) * 100)}%`;
+  const when = (iso) => (window.ui ? ui.when(iso) : (iso ? new Date(iso).toLocaleString() : '—'));
+  const sure = (n) => (window.ui ? ui.sure(n) : `${Math.round((Number(n) || 0) * 100)}%`);
   const snapshot = (name) => (name ? `/api/snapshots/${encodeURIComponent(name)}` : '');
   const field = (label, value) => `<div class="detail-field"><dt>${esc(label)}</dt><dd>${esc(value || '—')}</dd></div>`;
 
@@ -45,7 +45,7 @@
           <article class="detail-sighting">
             ${s.snapshot ? `<img src="${snapshot(s.snapshot)}" alt="Sighting">` : '<div class="no-image">No snapshot</div>'}
             <div class="hint">${esc(s.cameraName)} · ${when(s.seenAt)}</div>
-            <div class="hint">${pct(s.confidence)} confidence${s.archived ? ' · archived object' : ''}</div>
+            <div class="hint">${sure(s.confidence)}${s.archived ? ' · archived' : ''}</div>
           </article>`).join('')
       : '<p class="hint">No sightings recorded yet.</p>';
     const eventHtml = events.length
@@ -58,7 +58,7 @@
             <strong>${esc(o.name)}</strong>
             <span class="identifier">${esc(o.identifier)}</span>
             <span class="detail-chip">${esc(o.kind)}</span>
-            ${o.named ? '<span class="detail-chip">Named</span>' : '<span class="detail-chip pending">Unnamed</span>'}
+            ${o.named ? '<span class="detail-chip">Named</span>' : '<span class="detail-chip pending">Needs review</span>'}
             ${o.archived ? '<span class="detail-chip archived">Archived</span>' : ''}
           </div>
           <button type="button" class="icon" data-details-close title="Close" aria-label="Close">✕</button>
@@ -91,7 +91,7 @@
           </section>
         </div>
         <div class="details-bar details-footer">
-          <a class="card-btn" href="/detections.html?object=${encodeURIComponent(o.id)}">Open on Detections page</a>
+          <a class="card-btn" href="/detections.html?object=${encodeURIComponent(o.id)}">Open on People &amp; vehicles</a>
           <button type="button" data-details-close>Close</button>
         </div>
       </div>`;

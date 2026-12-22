@@ -10,7 +10,7 @@ const testResult = document.getElementById('cam-test-result');
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[c]);
-const when = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
+const when = (iso) => ui.when(iso);
 
 function validPlainName(value) {
   return /^[A-Za-z0-9][A-Za-z0-9 -]*$/.test(String(value).trim());
@@ -120,11 +120,24 @@ async function api(path, options = {}) {
 const gridSrc = (id) => `/streams/${id}_grid/index.m3u8`;
 
 // ---------- HLS player ----------
-// Plays `src` in `video`; returns a function that tears the player down.
-function play(video, src) {
+// Plays `src` in `video`. Returns { stop, state }: `state.phase` is
+// 'connecting' until frames really play, then 'playing'; `state.latency` is
+// how far behind the camera the picture is, in seconds. `onChange` is called
+// whenever the phase changes.
+function play(video, src, onChange = () => {}) {
   let hls = null;
   let retry = null;
   let destroyed = false;
+  const state = { phase: 'connecting', since: Date.now(), latency: null };
+  let lastTime = -1;
+  let frozenSince = 0;
+
+  const set = (phase) => {
+    if (state.phase === phase) return;
+    state.phase = phase;
+    if (phase === 'connecting') state.since = Date.now();
+    onChange(state);
+  };
 
   const start = () => {
     if (destroyed) return;
@@ -138,6 +151,8 @@ function play(video, src) {
           hls.recoverMediaError();
         } else {
           hls.destroy();
+          hls = null;
+          set('connecting');
           retry = setTimeout(start, 3000);
         }
       });
@@ -145,43 +160,144 @@ function play(video, src) {
       video.src = src; // Safari / iOS play HLS natively
     }
   };
+  const onPlaying = () => set('playing');
+  const onWaiting = () => set('connecting');
+  video.addEventListener('playing', onPlaying);
+  video.addEventListener('waiting', onWaiting);
+  // A picture that stops moving is not live, whatever the player thinks.
+  const watch = setInterval(() => {
+    if (video.paused && state.phase !== 'playing') return;
+    if (video.currentTime !== lastTime) {
+      lastTime = video.currentTime;
+      frozenSince = Date.now();
+      if (state.phase !== 'playing' && video.readyState >= 3 && !video.paused) set('playing');
+    } else if (state.phase === 'playing' && Date.now() - frozenSince > 8000) {
+      set('connecting');
+    }
+    if (hls && Number.isFinite(hls.latency)) state.latency = hls.latency;
+    else if (video.seekable?.length) state.latency = video.seekable.end(video.seekable.length - 1) - video.currentTime;
+  }, 1000);
   start();
 
-  return () => {
+  const stop = () => {
     destroyed = true;
     clearTimeout(retry);
+    clearInterval(watch);
+    video.removeEventListener('playing', onPlaying);
+    video.removeEventListener('waiting', onWaiting);
     hls?.destroy();
     video.removeAttribute('src');
     video.load();
   };
+  return { stop, state };
 }
+
+// ---------- live state ----------
+// One source for what the main feed and the full view say about a camera: the
+// server tells whether the camera's stream is up, the player whether frames
+// really play. "Live" is only said over a moving picture.
+const connectingSince = new Map(); // camera id -> when it was last seen not live
+
+function liveState(camera, player) {
+  if (!camera.enabled) {
+    connectingSince.delete(camera.id);
+    return { kind: 'off', label: 'Camera off', text: 'This camera is turned off. Edit it to turn it back on.' };
+  }
+  const server = camera.status || {};
+  if (server.state === 'error' || server.state === 'stopped') {
+    connectingSince.delete(camera.id);
+    const since = server.since ? ` since ${ui.time(server.since)}` : '';
+    return {
+      kind: 'offline',
+      label: `Offline${since}`,
+      text: server.since
+        ? `This camera stopped answering at ${ui.time(server.since)}. SecureCam keeps trying on its own.`
+        : 'This camera is not answering. SecureCam keeps trying on its own.',
+      detail: server.lastError || '',
+      retry: true,
+    };
+  }
+  if (server.state === 'live' && player?.phase === 'playing') {
+    connectingSince.delete(camera.id);
+    const delay = Number.isFinite(player.latency) && player.latency > 0 ? Math.max(1, Math.round(player.latency)) : null;
+    return { kind: 'live', label: delay ? `Live • ~${delay}s delay` : 'Live' };
+  }
+  if (!connectingSince.has(camera.id)) connectingSince.set(camera.id, player?.since || Date.now());
+  const seconds = Math.max(0, Math.round((Date.now() - connectingSince.get(camera.id)) / 1000));
+  return {
+    kind: 'connecting',
+    label: `Connecting… ${seconds}s`,
+    text: seconds > 30 ? `Still connecting (${seconds}s). The camera may be slow to answer.` : `Connecting… ${seconds}s`,
+  };
+}
+
+// Draw a state into a status pill and the overlay over the picture.
+function drawLive(pill, overlay, camera, live) {
+  pill.className = `live-pill ${live.kind}`;
+  if (pill.textContent !== live.label) pill.textContent = live.label;
+  const key = `${live.kind}|${live.text || ''}|${live.detail || ''}`;
+  overlay.classList.toggle('hidden', live.kind === 'live');
+  if (live.kind === 'live' || overlay.dataset.key === key) return;
+  overlay.dataset.key = key;
+  overlay.replaceChildren();
+  if (live.kind === 'connecting') {
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    overlay.append(spinner);
+  }
+  const text = document.createElement('p');
+  text.textContent = live.text;
+  overlay.append(text);
+  if (live.detail) {
+    const detail = document.createElement('p');
+    detail.className = 'hint';
+    detail.textContent = live.detail;
+    overlay.append(detail);
+  }
+  if (live.retry) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Retry now';
+    button.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      button.disabled = true;
+      button.textContent = 'Retrying…';
+      try {
+        await api(`/api/cameras/${encodeURIComponent(camera.id)}/restart`, { method: 'POST' });
+      } catch { /* the overlay keeps saying offline */ }
+      connectingSince.set(camera.id, Date.now());
+      refresh();
+    });
+    overlay.append(button);
+  }
+}
+
+const latestCamera = (camera) => cameras.find((c) => c.id === camera.id) || camera;
 
 // ---------- tiles ----------
 function renderStatus(tile) {
   const { camera } = tile;
-  const badge = tile.el.querySelector('.badge');
-  const overlay = tile.el.querySelector('.overlay');
   const state = camera.enabled ? camera.status.state : 'disabled';
-  badge.className = `badge ${state}`;
-  badge.textContent = { live: 'Live', starting: 'Connecting', error: 'Offline', disabled: 'Disabled', stopped: 'Stopped' }[state] || state;
-
   const wasLive = tile.el.dataset.state === 'live';
   tile.el.dataset.state = state;
 
   if (state === 'live') {
-    overlay.classList.add('hidden');
     if (!wasLive) {
-      tile.player?.();
-      tile.player = play(tile.el.querySelector('video'), gridSrc(camera.id));
+      tile.player?.stop();
+      tile.player = play(tile.el.querySelector('video'), gridSrc(camera.id), () => drawTile(tile));
     }
   } else {
-    tile.player?.();
+    tile.player?.stop();
     tile.player = null;
-    overlay.classList.remove('hidden');
-    overlay.textContent = state === 'error'
-      ? `Can't reach camera — retrying.\n${camera.status.lastError || ''}`
-      : state === 'disabled' ? 'Camera disabled' : 'Connecting…';
   }
+  drawTile(tile);
+}
+
+function drawTile(tile) {
+  const live = liveState(tile.camera, tile.player?.state);
+  drawLive(tile.el.querySelector('.live-pill'), tile.el.querySelector('.live-overlay'), tile.camera, live);
+  if (focus.camera?.id === tile.camera.id) drawFocusLive();
 }
 
 function cameraLocation(camera) {
@@ -209,7 +325,7 @@ function removeTile(id) {
   const tile = tiles.get(id);
   if (!tile) return;
   clearTimeout(tile.selectTimer);
-  tile.player?.();
+  tile.player?.stop();
   tile.el.remove();
   tiles.delete(id);
 }
@@ -225,11 +341,16 @@ const sideCams = new Map(); // id -> { el, loadedAt, loading, key }
 const STILL_REFRESH_MS = 15_000;
 
 function stillTime({ at, source }) {
-  const date = new Date(at); // a card time has no zone and is shown as it is
-  const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  const today = date.toDateString() === new Date().toDateString();
-  const label = today ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  // A card time has no zone and is shown as it is.
+  const label = ui.day(at) === 'Today' ? ui.time(at) : ui.when(at);
   return source === 'card' ? `SD card clip · ${label}` : label;
+}
+
+// The box's name for screen readers says what the picture is, so nothing
+// inside it needs announcing on its own.
+function labelSide(side, camera) {
+  const picture = side.pictureLabel ? `picture from ${side.pictureLabel}` : 'no picture yet';
+  side.el.setAttribute('aria-label', `Show ${camera.name} in the main feed (${picture})`);
 }
 
 async function loadStill(id, side) {
@@ -238,11 +359,13 @@ async function loadStill(id, side) {
   try {
     const still = await api(`/api/cameras/${id}/still`);
     const img = side.el.querySelector('img');
-    img.classList.toggle('hidden', !still.url);
-    if (still.url && img.getAttribute('src') !== still.url) img.src = still.url;
-    side.el.querySelector('.side-time').textContent = still.url ? stillTime(still) : '';
-    side.el.querySelector('.side-empty').classList.toggle('hidden', Boolean(still.url));
-    // Without a picture yet, look again at the next refresh.
+    if (still.url && img.getAttribute('src') !== still.url) {
+      side.pendingLabel = stillTime(still);
+      img.src = still.url; // shown by the load handler, once the picture is there
+    } else if (still.url) {
+      side.el.querySelector('.side-time').textContent = stillTime(still);
+    }
+    // Without a picture yet, look again at the next refresh (every 3s).
     side.loadedAt = still.url ? Date.now() : 0;
   } catch {
     side.loadedAt = Date.now();
@@ -255,15 +378,26 @@ function createSideCam(camera) {
   const el = document.createElement('button');
   el.type = 'button';
   el.className = 'side-cam';
-  el.innerHTML = `<span class="side-picture"><span class="side-empty">No picture yet</span><img class="hidden" alt=""></span>
-    <span class="side-label"><span class="badge"></span><span class="side-name"></span></span>
-    <span class="side-time"></span>`;
+  el.innerHTML = `<span class="side-picture" aria-hidden="true"><span class="side-empty">No picture yet</span><img class="hidden" alt=""></span>
+    <span class="side-label" aria-hidden="true"><span class="badge"></span><span class="side-name"></span></span>
+    <span class="side-time" aria-hidden="true"></span>`;
+  const side = { el, loadedAt: 0, loading: false, key: '', pictureLabel: '', camera };
+  const img = el.querySelector('img');
+  // The moment a picture arrives, "No picture yet" goes.
+  img.addEventListener('load', () => {
+    img.classList.remove('hidden');
+    el.querySelector('.side-empty').classList.add('hidden');
+    side.pictureLabel = side.pendingLabel || side.pictureLabel;
+    el.querySelector('.side-time').textContent = side.pictureLabel;
+    labelSide(side, side.camera);
+  });
+  img.addEventListener('error', () => { side.loadedAt = 0; });
   el.addEventListener('click', () => {
     selectCamera(camera.id);
     // This box is gone now, so keep the keyboard's place on the main feed.
     tiles.get(camera.id)?.el.querySelector('[data-action="open"]')?.focus({ preventScroll: true });
   });
-  return { el, loadedAt: 0, loading: false, key: '' };
+  return side;
 }
 
 function renderSideCams() {
@@ -282,10 +416,12 @@ function renderSideCams() {
     if (sideList.children[i] !== side.el) sideList.insertBefore(side.el, sideList.children[i] || sideAdd);
     const key = configKey(camera);
     if (side.key !== key) { side.key = key; side.loadedAt = 0; }
+    side.camera = camera;
     side.el.querySelector('.side-name').textContent = camera.name;
     side.el.querySelector('.badge').className = `badge ${camera.enabled ? camera.status.state : 'disabled'}`;
+    side.el.querySelector('.side-empty').textContent = camera.enabled ? 'No picture yet' : 'Camera off';
     side.el.title = `Show ${camera.name} in the main feed`;
-    side.el.setAttribute('aria-label', side.el.title);
+    labelSide(side, camera);
     loadStill(camera.id, side);
   });
   // With no camera at all, the "No cameras yet" box has its own button.
@@ -354,6 +490,8 @@ async function refresh() {
   }
   renderSideCams();
   renderFloorplanCameras();
+  nav.setHealth(cameras);
+  if (focus.camera) drawFocusLive();
 }
 
 // ---------- focus (single camera) view ----------
@@ -384,12 +522,13 @@ function renderSound() {
 }
 
 function focusPlay(src, label, audio = false) {
-  focus.player?.();
+  focus.player?.stop();
   focus.hasAudio = audio;
   focus.video.muted = !(audio && focus.wantSound);
-  focus.player = play(focus.video, src);
+  focus.player = play(focus.video, src, drawFocusLive);
   focus.quality.textContent = label;
   renderSound();
+  drawFocusLive();
   // Browsers may refuse to start playback with sound; fall back to muted.
   focus.video.play()?.catch((err) => {
     if (err.name !== 'NotAllowedError' || focus.video.muted) return;
@@ -399,17 +538,33 @@ function focusPlay(src, label, audio = false) {
   });
 }
 
+// The full view's pill and overlay come from liveState, like the main feed's.
+function drawFocusLive() {
+  if (!focus.camera) return;
+  const camera = latestCamera(focus.camera);
+  drawLive(document.getElementById('focus-live'), document.getElementById('focus-overlay'),
+    camera, liveState(camera, focus.player?.state));
+}
+
+// The quality button only offers what can be switched to right now: while HD
+// is loading it is hidden, and the label says which picture is showing.
+function setHdButton(mode) {
+  const btn = focus.hdBtn;
+  btn.classList.toggle('hidden', mode === 'none' || mode === 'loading');
+  btn.textContent = { sd: 'Switch to HD', hd: 'Switch to SD', failed: 'Try HD again' }[mode] || '';
+}
+
 async function loadFocusStream() {
   const { camera } = focus;
   const token = ++focus.token;
   // Start with the low-res stream right away so there's never a blank screen.
-  focusPlay(gridSrc(camera.id), 'SD');
+  focusPlay(gridSrc(camera.id), 'Standard quality');
   setNote('');
-  focus.hdBtn.classList.toggle('hidden', !camera.hasHd);
-  focus.hdBtn.textContent = focus.wantHd ? 'Switch to SD' : 'Switch to HD';
-  if (!camera.hasHd || !focus.wantHd) return;
+  if (!camera.hasHd) return setHdButton('none');
+  if (!focus.wantHd) return setHdButton('sd');
 
-  focus.quality.textContent = 'SD · loading HD…';
+  setHdButton('loading');
+  focus.quality.textContent = 'Standard quality · loading HD…';
   try {
     const { src, variant, audio } = await api(`/api/cameras/${camera.id}/hd`, {
       method: 'POST',
@@ -417,10 +572,12 @@ async function loadFocusStream() {
     });
     if (token !== focus.token) return;
     focusPlay(src, variant === 'hd-avc' ? 'HD (converted)' : 'HD', audio);
+    setHdButton('hd');
   } catch (err) {
     if (token !== focus.token) return;
-    focus.quality.textContent = 'SD';
+    focus.quality.textContent = 'Standard quality';
     setNote(`HD unavailable: ${err.message}`);
+    setHdButton('failed');
   }
 }
 
@@ -436,7 +593,7 @@ function openFocus(camera) {
 
 function closeFocus() {
   focus.token += 1;
-  focus.player?.();
+  focus.player?.stop();
   focus.player = null;
   focus.camera = null;
   cardCameraChanged(null);
@@ -452,7 +609,8 @@ focus.soundBtn.addEventListener('click', () => {
   renderSound();
 });
 focus.hdBtn.addEventListener('click', () => {
-  focus.wantHd = !focus.wantHd;
+  // "Try HD again" keeps wanting HD; the others flip it.
+  if (focus.hdBtn.textContent !== 'Try HD again') focus.wantHd = !focus.wantHd;
   localStorage.setItem('securecam.hd', focus.wantHd ? '1' : '0');
   loadFocusStream();
 });
@@ -468,8 +626,18 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (!clipModal.classList.contains('hidden')) return closeClip();
   if (!archiveModal.classList.contains('hidden')) return closeArchives();
+  if (!alertsPanel.classList.contains('hidden')) {
+    setAlertsOpen(false);
+    alertsBtn.focus();
+    return;
+  }
   if (focus.camera && !document.fullscreenElement && !dialog.open) closeFocus();
 });
+// Elapsed time on "Connecting… 12s" and the delay on "Live • ~2s".
+setInterval(() => {
+  for (const tile of tiles.values()) drawTile(tile);
+  drawFocusLive();
+}, 1000);
 
 // ---------- add / edit dialog ----------
 const field = (id) => document.getElementById(id);
@@ -602,14 +770,25 @@ function showTypeFields() {
 }
 field('cam-type').addEventListener('change', showTypeFields);
 
-const advancedToggle = document.getElementById('cam-advanced-toggle');
-if (advancedToggle) {
-  advancedToggle.addEventListener('click', () => {
-    const adv = document.getElementById('cam-advanced');
-    const open = adv.classList.toggle('hidden') === false;
-    advancedToggle.textContent = open ? 'Advanced options ▾' : 'Advanced options ▸';
+// The camera's address and password stay hidden until asked for.
+function setConcealed(boxId, concealed) {
+  const box = document.getElementById(boxId);
+  box.classList.toggle('concealed', concealed);
+}
+for (const button of document.querySelectorAll('[data-reveal]')) {
+  button.addEventListener('click', () => {
+    setConcealed(button.dataset.reveal, false);
+    document.getElementById(button.dataset.reveal).querySelector('input')?.focus();
   });
 }
+const passwordShow = document.getElementById('cam-password-show');
+function setPasswordShown(shown) {
+  field('cam-password').type = shown ? 'text' : 'password';
+  passwordShow.textContent = shown ? 'Hide' : 'Show';
+  passwordShow.setAttribute('aria-pressed', String(shown));
+  passwordShow.setAttribute('aria-label', shown ? 'Hide password' : 'Show password');
+}
+passwordShow.addEventListener('click', () => setPasswordShown(field('cam-password').type === 'password'));
 
 async function loadPlacements() {
   const data = await api('/api/placements');
@@ -1098,13 +1277,12 @@ async function openDialog(camera, placement = {}) {
   field('cam-api-secure').checked = camera?.apiSecure !== false;
   field('cam-enabled').checked = camera ? camera.enabled : true;
   showTypeFields();
-  const adv = document.getElementById('cam-advanced');
-  const toggle = document.getElementById('cam-advanced-toggle');
-  if (adv && toggle) {
-    const showAdv = Boolean(camera && (camera.apiPort || camera.port && camera.port !== 554 || camera.username && camera.username !== 'admin'));
-    adv.classList.toggle('hidden', !showAdv);
-    toggle.textContent = showAdv ? 'Advanced options ▾' : 'Advanced options ▸';
-  }
+  // Advanced options open by themselves only when something in them was changed.
+  field('cam-advanced').open = Boolean(camera && (camera.apiPort || camera.port && camera.port !== 554 || camera.username && camera.username !== 'admin'));
+  setPasswordShown(false);
+  setConcealed('cam-host-box', Boolean(camera?.host));
+  setConcealed('cam-url-box', Boolean(camera?.url));
+  field('cam-help').open = false;
   dialog.showModal();
 }
 
@@ -1204,7 +1382,9 @@ camForm.addEventListener('submit', async (e) => {
 });
 
 field('cam-delete').addEventListener('click', async () => {
-  if (!editingId || !confirm('Delete this camera?')) return;
+  if (!editingId) return;
+  const name = cameras.find((c) => c.id === editingId)?.name || 'this camera';
+  if (!await showNotice(`Delete ${name}? This cannot be undone.`, { confirm: true, okLabel: 'Delete camera' })) return;
   await api(`/api/cameras/${editingId}`, { method: 'DELETE' });
   dialog.close();
   refresh();
@@ -1217,11 +1397,10 @@ field('empty-add-btn').addEventListener('click', () => openDialog());
 
 // ---------- detection alerts ----------
 const alertsBox = document.getElementById('alerts');
-const alertsWrap = document.getElementById('alerts-wrap');
 const alertsBtn = document.getElementById('alerts-btn');
-const alertsDropdown = document.getElementById('alerts-dropdown');
+const alertsPanel = document.getElementById('alerts-panel');
 const alertsList = document.getElementById('alerts-list');
-const alertCount = document.getElementById('alert-count');
+const alertsSearch = document.getElementById('alerts-search');
 const ackAllAlerts = document.getElementById('ack-all-alerts');
 const clipModal = document.getElementById('clip-modal');
 const clipVideo = document.getElementById('clip-video');
@@ -1231,80 +1410,91 @@ const clipNote = document.getElementById('clip-note');
 const clipClose = document.getElementById('clip-close');
 let lastAlertId = null;
 let latestAlerts = [];
+let unreadAlerts = 0;
+let alertFilter = '';
 let activeClipAlert = null;
-// Pop-ups are global, not one per alert. The dropdown and badge still update
+// Pop-ups are global, not one per alert. The panel and badge still update
 // immediately; only the on-screen toast is spaced out.
 let lastToastAt = 0;
 let toastCooldownMs = 300_000;
 // Alert clips are ten seconds long, centered on the moment the alert fired.
 const CLIP_CENTER_SECONDS = 5;
+const VEHICLE_KINDS = ['car', 'truck', 'bus', 'motorcycle', 'bicycle'];
 
 const snapshotUrl = (name) => `/api/snapshots/${encodeURIComponent(name)}`;
 
-function renderAlertList() {
-  alertsList.innerHTML = latestAlerts.length
-    ? latestAlerts.map((a) => {
-      const repeats = Number(a.repeats) > 1 ? ` · ${a.repeats} sightings` : '';
-      const last = a.lastSeen && a.lastSeen !== a.createdAt ? ` · last ${when(a.lastSeen)}` : '';
-      return `
-        <button type="button" class="alert-item ${a.ack ? 'acked' : ''}" data-alert="${a.id}">
-          ${a.snapshot ? `<img src="${snapshotUrl(a.snapshot)}" alt="" class="alert-thumb">` : ''}
-          <span class="alert-text">
-            <strong data-alert-color="${esc(a.zoneColor || '')}">${esc(a.message)}</strong>
-            <span class="hint">${esc(a.cameraName)} · ${esc(when(a.createdAt))}${esc(repeats)}${esc(last)}</span>
-          </span>
-          <span class="alert-play">${a.hasClip ? '▶ clip' : 'view'}</span>
-        </button>`;
-    }).join('')
-    : '<p class="hint">No alerts yet.</p>';
-  for (const el of alertsList.querySelectorAll('strong[data-alert-color]')) {
-    const color = el.getAttribute('data-alert-color');
-    if (color) el.style.color = color;
-  }
+// People first (unread before read), then everything else, newest first.
+function visibleAlerts() {
+  const query = alertsSearch.value.trim().toLowerCase();
+  return latestAlerts
+    .filter((a) => {
+      if (alertFilter === 'people' && a.kind !== 'person') return false;
+      if (alertFilter === 'vehicles' && !VEHICLE_KINDS.includes(a.kind)) return false;
+      if (alertFilter === 'unread' && a.ack) return false;
+      return !query || `${ui.alertText(a)} ${a.zoneName || ''}`.toLowerCase().includes(query);
+    })
+    .sort((a, b) => (b.kind === 'person') - (a.kind === 'person')
+      || a.ack - b.ack
+      || String(b.lastSeen || b.createdAt).localeCompare(String(a.lastSeen || a.createdAt)));
 }
 
+function renderAlertList() {
+  document.getElementById('alerts-unread').textContent = unreadAlerts ? `· ${unreadAlerts} unread` : '· all read';
+  ackAllAlerts.disabled = !unreadAlerts;
+  const shown = visibleAlerts();
+  const query = alertsSearch.value.trim();
+  alertsList.innerHTML = shown.length
+    ? shown.map((a) => {
+      const repeats = Number(a.repeats) > 1 ? ` · seen ${a.repeats} times` : '';
+      const last = a.lastSeen && a.lastSeen !== a.createdAt ? `, last ${ui.time(a.lastSeen)}` : '';
+      return `
+        <button type="button" class="alert-item ${a.ack ? 'acked' : 'unread'}" data-alert="${a.id}">
+          ${a.snapshot ? `<img src="${snapshotUrl(a.snapshot)}" alt="" class="alert-thumb">` : '<span class="alert-thumb"></span>'}
+          <span class="alert-text">
+            <strong>${a.ack ? '' : '<span class="unread-dot" aria-label="Unread"></span>'}${esc(ui.alertText(a))}</strong>
+            <span class="hint">${esc(ui.when(a.createdAt))}${esc(last)}${esc(repeats)}${a.zoneName ? ` · ${esc(a.zoneName)}` : ''}</span>
+          </span>
+          <span class="alert-play">${a.hasClip ? '▶ Clip' : 'Picture'}</span>
+        </button>`;
+    }).join('')
+    : latestAlerts.length
+      ? `<div class="empty-state"><p>No alerts match${query ? ` “${esc(query)}”` : ' this filter'}.</p>
+         <button type="button" data-alert-clear>Show all alerts</button></div>`
+      : '<div class="empty-state"><p>No alerts yet. When someone or something shows up, it appears here.</p></div>';
+}
 
 function setAlertsOpen(open) {
-  alertsDropdown.classList.toggle('hidden', !open);
+  alertsPanel.classList.toggle('hidden', !open);
   alertsBtn.setAttribute('aria-expanded', String(open));
   if (open) {
+    // Just under the top bar, however many lines it has wrapped onto.
+    if (window.innerWidth > 700) {
+      const top = Math.max(8, document.querySelector('header.topbar').getBoundingClientRect().bottom + 6);
+      alertsPanel.style.setProperty('top', `${top}px`);
+      alertsPanel.style.setProperty('max-height', `calc(100vh - ${top + 16}px)`);
+    } else {
+      alertsPanel.style.removeProperty('top');
+      alertsPanel.style.removeProperty('max-height');
+    }
     renderAlertList();
-    // Keep the dropdown inside the viewport: align its right edge with the
-    // button's right edge, but shift it left/right if that would overflow.
-    if (window.innerWidth <= 700) return;
-    requestAnimationFrame(() => {
-      const btnRect = alertsBtn.getBoundingClientRect();
-      const parentRect = alertsWrap.getBoundingClientRect();
-      const width = alertsDropdown.offsetWidth;
-      let left = btnRect.right - parentRect.left - width;
-      if (left < 8) left = 8;
-      const maxLeft = window.innerWidth - parentRect.left - width - 8;
-      if (left > maxLeft) left = Math.max(8, maxLeft);
-      alertsDropdown.style.left = `${left}px`;
-      alertsDropdown.style.right = 'auto';
-    });
-  } else {
-    alertsDropdown.style.left = '';
-    alertsDropdown.style.right = '';
+    alertsPanel.querySelector('#alerts-close').focus();
   }
 }
 
 function showToast(alert) {
   const item = document.createElement('div');
   item.className = 'toast';
-  const text = document.createElement('span');
-  text.textContent = alert.message;
+  const text = document.createElement('button');
+  text.type = 'button';
+  text.className = 'toast-text';
+  text.textContent = `${ui.alertText(alert)} · ${ui.time(alert.createdAt)}`;
+  text.addEventListener('click', () => { item.remove(); viewAlert(alert); });
   const close = document.createElement('button');
   close.className = 'icon';
   close.textContent = '✕';
   close.title = 'Dismiss';
-  close.addEventListener('click', async () => {
-    item.remove();
-    try {
-      await api('/api/alerts/ack', { method: 'POST', body: JSON.stringify({ ids: [alert.id] }) });
-      pollAlerts();
-    } catch { /* the next poll will retry */ }
-  });
+  close.setAttribute('aria-label', 'Dismiss');
+  close.addEventListener('click', () => item.remove());
   item.append(text, close);
   alertsBox.appendChild(item);
   setTimeout(() => item.remove(), 12_000);
@@ -1312,7 +1502,7 @@ function showToast(alert) {
 
 function openClip(alert) {
   activeClipAlert = alert;
-  clipTitle.textContent = alert.message;
+  clipTitle.textContent = alert.title || `${ui.alertText(alert)} · ${ui.when(alert.createdAt)}`;
   const hasStill = Boolean(alert.snapshot);
   const playable = Boolean(alert.clipUrl || alert.hasClip);
   clipVideo.classList.toggle('hidden', !playable);
@@ -1320,7 +1510,7 @@ function openClip(alert) {
   clipStill.src = hasStill ? snapshotUrl(alert.snapshot) : '';
   clipNote.textContent = alert.note
     || (playable ? '10-second clip: five seconds before and after the alert.'
-      : hasStill ? 'No clip was saved for this alert.' : 'No media was saved for this alert.');
+      : hasStill ? 'No clip was saved for this alert.' : 'No picture was saved for this alert.');
   clipModal.classList.remove('hidden');
   if (playable) {
     clipVideo.addEventListener('loadedmetadata', seekToAlertTime);
@@ -1346,30 +1536,57 @@ function closeClip() {
   activeClipAlert = null;
 }
 
-alertsBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  setAlertsOpen(alertsDropdown.classList.contains('hidden'));
-});
-document.addEventListener('click', (e) => {
-  if (!alertsWrap.contains(e.target)) setAlertsOpen(false);
-});
-ackAllAlerts.addEventListener('click', async (e) => {
-  e.stopPropagation();
-  await api('/api/alerts/ack', { method: 'POST', body: JSON.stringify({ all: true }) });
-  pollAlerts();
-});
-alertsList.addEventListener('click', async (e) => {
-  const button = e.target.closest('[data-alert]');
-  if (!button) return;
-  e.stopPropagation();
-  const alert = latestAlerts.find((a) => a.id === Number(button.dataset.alert));
-  setAlertsOpen(false);
-  if (!alert) return;
+async function viewAlert(alert) {
   try {
     await api('/api/alerts/ack', { method: 'POST', body: JSON.stringify({ ids: [alert.id] }) });
   } catch { /* still let the user view the media */ }
   pollAlerts();
   openClip(alert);
+}
+
+// On this page Alerts opens the panel; on the others it links to /#alerts.
+alertsBtn.addEventListener('click', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  setAlertsOpen(alertsPanel.classList.contains('hidden'));
+});
+document.getElementById('alerts-close').addEventListener('click', () => {
+  setAlertsOpen(false);
+  alertsBtn.focus();
+});
+document.addEventListener('click', (e) => {
+  if (!alertsPanel.classList.contains('hidden') && !alertsPanel.contains(e.target)) setAlertsOpen(false);
+});
+for (const chip of alertsPanel.querySelectorAll('[data-alert-filter]')) {
+  chip.addEventListener('click', () => {
+    alertFilter = chip.dataset.alertFilter;
+    for (const other of alertsPanel.querySelectorAll('[data-alert-filter]')) {
+      other.classList.toggle('active', other === chip);
+      other.setAttribute('aria-pressed', String(other === chip));
+    }
+    renderAlertList();
+  });
+}
+alertsSearch.addEventListener('input', renderAlertList);
+ackAllAlerts.addEventListener('click', async () => {
+  await api('/api/alerts/ack', { method: 'POST', body: JSON.stringify({ all: true }) });
+  pollAlerts();
+});
+document.getElementById('alerts-saved').addEventListener('click', () => {
+  setAlertsOpen(false);
+  openArchives();
+});
+alertsList.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-alert-clear]')) {
+    alertsSearch.value = '';
+    alertsPanel.querySelector('[data-alert-filter=""]').click();
+    return;
+  }
+  const button = e.target.closest('[data-alert]');
+  if (!button) return;
+  const alert = latestAlerts.find((a) => a.id === Number(button.dataset.alert));
+  setAlertsOpen(false);
+  if (alert) viewAlert(alert);
 });
 clipClose.addEventListener('click', closeClip);
 clipModal.addEventListener('click', (e) => { if (e.target === clipModal) closeClip(); });
@@ -1379,16 +1596,22 @@ clipVideo.addEventListener('error', () => {
   const hasStill = Boolean(activeClipAlert.snapshot);
   clipStill.classList.toggle('hidden', !hasStill);
   if (hasStill) clipStill.src = snapshotUrl(activeClipAlert.snapshot);
-  clipNote.textContent = 'This clip is not available. The alert snapshot is shown instead.';
+  clipNote.textContent = 'This clip is not available. The alert picture is shown instead.';
 });
 
-// ---------- archived alert clips ----------
+// ---------- saved clips (each day's alert clips, archived) ----------
 const archiveModal = document.getElementById('archive-modal');
 const archiveDays = document.getElementById('archive-days');
 const archiveClips = document.getElementById('archive-clips');
 const archiveClose = document.getElementById('archive-close');
 let activeArchiveDate = null;
 let activeArchiveClips = [];
+
+// "2026-12-19" → "Dec 19" (a day, so read as local).
+const archiveDayLabel = (date) => {
+  const [y, m, d] = String(date).split('-').map(Number);
+  return ui.day(new Date(y, m - 1, d));
+};
 
 function closeArchives() {
   archiveModal.classList.add('hidden');
@@ -1398,17 +1621,23 @@ async function openArchives() {
   archiveModal.classList.remove('hidden');
   activeArchiveDate = null;
   activeArchiveClips = [];
+  const empty = document.getElementById('archive-empty');
+  const body = document.getElementById('archive-body');
+  empty.classList.add('hidden');
+  body.classList.remove('hidden');
   archiveDays.innerHTML = '<p class="hint">Loading…</p>';
-  archiveClips.innerHTML = '<p class="hint">Choose a day to browse its alert clips.</p>';
+  archiveClips.innerHTML = '';
   try {
     const archives = await api('/api/alert-archives');
-    archiveDays.innerHTML = archives.length
-      ? archives.map((a) => `
-          <button type="button" class="archive-day" data-date="${esc(a.date)}">
-            <strong>${esc(a.date)}</strong>
-            <span class="hint">${a.clipCount} clip${a.clipCount === 1 ? '' : 's'} · ${(a.byteSize / 1048576).toFixed(1)} MB</span>
-          </button>`).join('')
-      : '<p class="hint">No archived days yet.</p>';
+    // Either the empty state or the list, never both.
+    empty.classList.toggle('hidden', archives.length > 0);
+    body.classList.toggle('hidden', !archives.length);
+    archiveDays.innerHTML = archives.map((a) => `
+        <button type="button" class="archive-day" data-date="${esc(a.date)}">
+          <strong>${esc(archiveDayLabel(a.date))}</strong>
+          <span class="hint">${a.clipCount} clip${a.clipCount === 1 ? '' : 's'}</span>
+        </button>`).join('');
+    if (archives.length) selectArchiveDay(archives[0].date);
   } catch (err) {
     archiveDays.innerHTML = `<p class="hint">${esc(err.message)}</p>`;
   }
@@ -1419,7 +1648,7 @@ async function selectArchiveDay(date) {
   for (const button of archiveDays.querySelectorAll('[data-date]')) {
     button.classList.toggle('active', button.dataset.date === date);
   }
-  archiveClips.innerHTML = '<p class="hint">Unpacking this day…</p>';
+  archiveClips.innerHTML = '<p class="hint">Opening this day…</p>';
   try {
     const data = await api(`/api/alert-archives/${encodeURIComponent(date)}/extract`, { method: 'POST' });
     activeArchiveClips = data.clips;
@@ -1428,12 +1657,12 @@ async function selectArchiveDay(date) {
           <button type="button" class="alert-item" data-clip="${index}">
             ${clip.snapshot ? `<img src="${snapshotUrl(clip.snapshot)}" alt="" class="alert-thumb">` : ''}
             <span class="alert-text">
-              <strong>${esc(clip.message || `${clip.objectName || 'Alert'} showed up`)}</strong>
-              <span class="hint">${esc(clip.cameraName || 'Camera')} · ${esc(when(clip.seenAt))}</span>
+              <strong>${esc(ui.alertText(clip))}</strong>
+              <span class="hint">${esc(ui.when(clip.seenAt))}</span>
             </span>
-            <span class="alert-play">▶ clip</span>
+            <span class="alert-play">▶ Clip</span>
           </button>`).join('')
-      : '<p class="hint">No alert clips were archived for this day.</p>';
+      : '<p class="hint">No clips were saved for this day.</p>';
   } catch (err) {
     activeArchiveClips = [];
     archiveClips.innerHTML = `<p class="hint">${esc(err.message)}</p>`;
@@ -1442,6 +1671,10 @@ async function selectArchiveDay(date) {
 
 archiveClose.addEventListener('click', closeArchives);
 archiveModal.addEventListener('click', (e) => { if (e.target === archiveModal) closeArchives(); });
+document.getElementById('archive-open-recordings').addEventListener('click', () => {
+  closeArchives();
+  openRecordings();
+});
 archiveDays.addEventListener('click', (e) => {
   const button = e.target.closest('[data-date]');
   if (button) selectArchiveDay(button.dataset.date);
@@ -1452,29 +1685,46 @@ archiveClips.addEventListener('click', (e) => {
   const clip = activeArchiveClips[Number(button.dataset.clip)];
   if (!clip) return;
   openClip({
-    message: clip.message || `${clip.objectName || 'Alert'} showed up in camera ${clip.cameraName || 'camera'}`,
+    title: `${ui.alertText(clip)} · ${ui.when(clip.seenAt)}`,
     snapshot: clip.snapshot,
     hasClip: true,
     clipUrl: clip.clipUrl,
-    note: `Archived 10-second alert clip from ${activeArchiveDate}, centered on the alert.`,
+    note: 'Saved 10-second alert clip, centered on the alert.',
   });
 });
+
+// ---------- Recordings (the SD card panel of the full view) ----------
+// "Recordings" in the top bar opens the main feed's camera, or the first one
+// that can reach its SD card, with the Recordings panel open.
+async function openRecordings() {
+  const usable = cameras.filter((c) => c.enabled && c.apiPort);
+  const camera = usable.find((c) => c.id === selectedCameraId) || usable[0];
+  if (!camera) {
+    await showNotice(cameras.length
+      ? 'Recordings come from a Reolink camera\'s SD card. To turn them on, edit the camera (✎), open Advanced options and fill in the recordings access port.'
+      : 'Add a camera first. Recordings come from the camera\'s own SD card.');
+    return;
+  }
+  if (focus.camera?.id !== camera.id) openFocus(camera);
+  setCardOpen(true);
+}
+document.getElementById('recordings-link').addEventListener('click', (e) => {
+  e.preventDefault();
+  openRecordings();
+});
+document.getElementById('card-saved').addEventListener('click', () => openArchives());
 
 async function pollAlerts() {
   try {
     const [alerts, status] = await Promise.all([
-      api('/api/alerts?limit=40'),
+      api('/api/alerts?limit=60'),
       api('/api/detection/status'),
     ]);
     latestAlerts = alerts;
-    renderAlertList();
+    unreadAlerts = status.unreadAlerts || 0;
+    if (!alertsPanel.classList.contains('hidden')) renderAlertList();
     toastCooldownMs = Number(status.alertCooldownMs) || 300_000;
-    const unread = status.unreadAlerts || 0;
-    alertCount.textContent = unread;
-    alertCount.classList.toggle('hidden', !unread);
-    const badge = document.getElementById('detection-count');
-    badge.textContent = status.objects || 0;
-    badge.classList.toggle('hidden', !status.objects);
+    nav.setCounts(status);
     // The list is sorted by last activity, so the newest alert can be anywhere.
     const newest = Math.max(0, ...alerts.map((a) => a.id));
     if (lastAlertId === null) lastAlertId = newest;
@@ -1524,47 +1774,33 @@ document.getElementById('admin-picker-open').addEventListener('click', () => {
 
 const dashboardActive = () => !document.body.classList.contains('admin-picking');
 
-// The account menu (the email address in the top bar): the alert archives
-// and signing out.
-function setupUserMenu(name) {
-  const select = document.getElementById('user-menu');
-  if (!select) return;
-  select.innerHTML = `<option value="" selected>${esc(name || '')}</option>`
-    + '<option value="archives">Archives</option><option value="signout">Sign out</option>';
-  select.value = '';
-  select.addEventListener('change', async () => {
-    const choice = select.value;
-    select.value = '';
-    if (choice === 'archives') {
-      openArchives();
-    } else if (choice === 'signout') {
-      try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
-      location.replace('/login.html');
-    }
-  });
-}
-
 async function boot() {
   let me;
   try {
-    me = await api('/api/me');
+    me = await nav.me();
   } catch {
     return;
   }
-  setupUserMenu(me.user);
   if (!applyAccountState(me)) return;
   selectedCameraId = localStorage.getItem(feedKey()) || '';
   try {
     await loadPlacements();
     startOnboarding();
   } catch { /* openDialog retries when needed */ }
-  refresh();
-  pollAlerts();
-  // "Archives" in the account menu of another page links here.
-  if (location.hash === '#archives') {
-    history.replaceState(null, '', location.pathname + location.search);
-    openArchives();
-  }
+  await refresh();
+  await pollAlerts();
+  handleHash();
+  window.addEventListener('hashchange', handleHash);
+}
+
+// The top bar's Alerts and Recordings on other pages link here.
+function handleHash() {
+  const hash = location.hash;
+  if (!['#alerts', '#recordings', '#archives', '#saved-clips'].includes(hash)) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (hash === '#alerts') setAlertsOpen(true);
+  else if (hash === '#recordings') openRecordings();
+  else openArchives();
 }
 
 setInterval(() => { if (dashboardActive()) pollAlerts(); }, 5000);

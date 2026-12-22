@@ -1,13 +1,15 @@
-// The "Card" panel in the full view: recordings on the camera's SD card, zoom,
-// snapshot, storage and recording schedule. Loaded after app.js and uses its
-// helpers (api, esc, focus, the clip player).
+// The Recordings panel in the full view: recordings on the camera's SD card,
+// grouped by hour with pictures of who was seen, plus zoom, snapshot and the
+// recording schedule. Erasing the card is not here but in Settings → Storage,
+// so nothing destructive sits beside playback. Loaded after app.js and uses
+// its helpers (api, esc, focus, the clip player).
 const cardEl = (id) => document.getElementById(`card-${id}`);
 const card = {
   camera: null,
   token: 0, // bumps whenever the panel moves on, so late replies are ignored
   date: null,
   clips: [],
-  disk: null,
+  seen: [], // people and vehicles detected by this camera that day
 };
 
 function localDay(date = new Date()) {
@@ -70,15 +72,18 @@ function renderRecording(rec) {
 
 async function loadCard() {
   const token = ++card.token;
-  setCardNote('Connecting to the camera…');
-  for (const id of ['zoom-box', 'recording', 'storage-box']) cardEl(id).classList.add('hidden');
+  // Today is shown straight away; the clips follow once the card answers.
+  cardEl('date').value = localDay();
+  cardEl('date').max = localDay();
+  cardEl('next').disabled = true;
+  setCardNote('Reading the SD card…');
+  for (const id of ['zoom-box', 'recording']) cardEl(id).classList.add('hidden');
   cardEl('list').textContent = '';
   cardEl('timeline').textContent = '';
   try {
     const info = await cardApi('');
     if (token !== card.token) return;
-    const seen = info.motion?.seen?.length ? info.motion.seen.join(', ') : (info.motion?.motion ? 'motion' : '');
-    setCardNote(seen ? `Right now: ${seen}` : '');
+    setCardNote('');
     if (info.zoom) {
       const slider = cardEl('zoom');
       slider.min = info.zoom.min;
@@ -87,13 +92,7 @@ async function loadCard() {
       cardEl('zoom-box').classList.remove('hidden');
     }
     renderRecording(info.recording);
-    card.disk = info.storage[0] || null;
-    const gb = (mb) => `${(mb / 1024).toFixed(1)} GB`;
-    cardEl('storage').textContent = !card.disk ? 'No SD card found in the camera.'
-      : !card.disk.ready ? 'The SD card is not ready. It may need formatting.'
-        : `${gb(card.disk.freeMb)} free of ${gb(card.disk.totalMb)}. The camera replaces the oldest clips when it is full.`;
-    cardEl('format').classList.toggle('hidden', !card.disk);
-    cardEl('storage-box').classList.remove('hidden');
+    if (!info.storage?.[0]) setCardNote('No SD card found in this camera.');
     await loadCardDay(localDay());
   } catch (err) {
     if (token === card.token) setCardNote(err.message);
@@ -104,38 +103,107 @@ async function loadCardDay(day) {
   const token = ++card.token;
   card.date = day;
   card.clips = [];
+  card.seen = [];
   cardEl('date').value = day;
   cardEl('date').max = localDay();
   cardEl('next').disabled = day >= localDay();
   cardEl('timeline').textContent = '';
   cardEl('list').innerHTML = '<p class="hint">Reading the card…</p>';
+  const [y, m, d] = day.split('-').map(Number);
+  const since = new Date(y, m - 1, d).toISOString();
+  const until = new Date(y, m - 1, d + 1).toISOString();
   try {
-    const clips = await cardApi(`/clips?date=${day}`);
+    const [clips, seen] = await Promise.all([
+      cardApi(`/clips?date=${day}`),
+      api(`/api/sightings?cameraId=${encodeURIComponent(card.camera.id)}&since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}&limit=200`)
+        .catch(() => []),
+    ]);
     if (token !== card.token) return;
     card.clips = clips.filter((clip) => clip.start && clip.end);
+    card.seen = seen;
     renderCardClips();
   } catch (err) {
     if (token === card.token) cardEl('list').innerHTML = `<p class="hint">${esc(err.message)}</p>`;
   }
 }
 
+// "2 min", "under a minute": no seconds in the list.
+function clipLength(clip) {
+  const { start, end } = clipSpan(clip);
+  const minutes = Math.round((end - start) / 60);
+  return minutes < 1 ? 'under a minute' : `${minutes} min`;
+}
+
+// "8:14 AM", plus "(25 min ago)" for the last few hours of today.
+function clipTimeLabel(stamp) {
+  const at = ui.cameraTime(stamp);
+  const recent = card.date === localDay() && Date.now() - at.getTime() < 6 * 3_600_000;
+  return recent ? `${ui.time(at)} (${ui.ago(at)})` : ui.time(at);
+}
+
+const hourLabel = (hour) => new Date(2000, 0, 1, hour).toLocaleTimeString([], { hour: 'numeric' });
+
+// The clip recording at `at`, or the closest one within two minutes of it.
+function clipAt(at) {
+  const t = at.getTime();
+  let best = -1;
+  let bestGap = 120_000;
+  card.clips.forEach((clip, i) => {
+    const start = ui.cameraTime(clip.start).getTime();
+    const end = ui.cameraTime(clip.end).getTime();
+    const gap = t < start ? start - t : t > end ? t - end : 0;
+    if (gap <= bestGap) { best = i; bestGap = gap; }
+  });
+  return best;
+}
+
+const KIND_NAMES = { person: 'Person', car: 'Car', truck: 'Truck', bus: 'Bus', motorcycle: 'Motorcycle', bicycle: 'Bicycle', cat: 'Cat', dog: 'Dog' };
+
 function renderCardClips() {
-  cardEl('list').innerHTML = card.clips.length
-    ? card.clips.map((clip, i) => {
-      const { start, end } = clipSpan(clip);
-      return `<div class="card-clip">
-        <button type="button" data-play="${i}">▶ ${esc(clockOf(clip.start))}</button>
-        <span class="hint">${end - start}s · ${(clip.bytes / 1048576).toFixed(1)} MB</span>
-        <button type="button" class="icon" data-save="${i}" title="Download original" aria-label="Download the ${esc(clockOf(clip.start))} clip">⤓</button>
-      </div>`;
-    }).join('')
-    : '<p class="hint">No recordings on the card for this day.</p>';
+  if (!card.clips.length) {
+    cardEl('list').innerHTML = '<p class="hint">No recordings on the card for this day.</p>';
+  } else {
+    // Newest hour first; each hour shows who was seen then.
+    const hours = new Map();
+    card.clips.forEach((clip, i) => {
+      const hour = ui.cameraTime(clip.start).getHours();
+      if (!hours.has(hour)) hours.set(hour, []);
+      hours.get(hour).push(i);
+    });
+    cardEl('list').innerHTML = [...hours.keys()].sort((a, b) => b - a).map((hour) => {
+      const seen = card.seen.filter((s) => new Date(s.seenAt).getHours() === hour).slice(0, 6);
+      const thumbs = seen.map((s) => {
+        const at = new Date(s.seenAt);
+        const who = ui.isIdentifier(s.objectName) ? (KIND_NAMES[s.kind] || 'Seen') : s.objectName;
+        const label = `${who} · ${ui.time(at)}`;
+        const index = clipAt(at);
+        return `<button type="button" class="card-thumb" ${index >= 0 ? `data-play="${index}"` : 'disabled'}
+          title="${esc(label)}${index >= 0 ? '' : ' (no recording at that time)'}">
+          <img src="/api/snapshots/${encodeURIComponent(s.snapshot)}" alt=""><span>${esc(label)}</span></button>`;
+      }).join('');
+      const rows = hours.get(hour).sort((a, b) => card.clips[b].start.localeCompare(card.clips[a].start)).map((i) => {
+        const clip = card.clips[i];
+        const time = clipTimeLabel(clip.start);
+        return `<div class="card-clip">
+          <button type="button" data-play="${i}">▶ ${esc(time)}</button>
+          <span class="hint">${esc(clipLength(clip))}</span>
+          <button type="button" class="icon" data-save="${i}" title="Download the original" aria-label="Download the ${esc(ui.time(ui.cameraTime(clip.start)))} recording">⤓</button>
+        </div>`;
+      }).join('');
+      const count = hours.get(hour).length;
+      return `<section class="card-hour">
+        <h4>${esc(hourLabel(hour))} <span class="hint">${count} recording${count === 1 ? '' : 's'}</span></h4>
+        ${thumbs ? `<div class="card-thumbs">${thumbs}</div>` : ''}
+        ${rows}
+      </section>`;
+    }).join('');
+  }
   for (const [i, clip] of card.clips.entries()) {
     const { start, end } = clipSpan(clip);
     const mark = document.createElement('button');
     mark.type = 'button';
     mark.dataset.play = i;
-    mark.title = clockOf(clip.start);
+    mark.title = ui.time(ui.cameraTime(clip.start));
     mark.tabIndex = -1; // the list below offers the same clips to the keyboard
     mark.style.left = `${(start / 86400) * 100}%`;
     mark.style.width = `${((end - start) / 86400) * 100}%`;
@@ -163,17 +231,19 @@ function cardClipClosed() {
 async function fetchCardClip(clip, original) {
   const { camera } = card;
   const token = card.token;
+  const at = ui.time(ui.cameraTime(clip.start));
   setCardNote(original
-    ? `Copying ${clockOf(clip.start)} in full quality. This takes about as long as the clip lasts.`
-    : `Opening ${clockOf(clip.start)}…`);
+    ? `Copying the ${at} recording in full quality. This takes about as long as the clip lasts.`
+    : `Opening the ${at} recording…`);
   try {
     const { url, variant } = await prepareClip(camera, clip, original ? { original } : { small: true });
     if (token !== card.token) return;
     setCardNote('');
-    const label = `${camera.name} ${clip.start.replace('T', ' ')}`;
+    const label = `${camera.name} · ${ui.when(ui.cameraTime(clip.start))}`;
     if (original) {
       const link = document.createElement('a');
-      link.href = `${url}?download=1&as=${encodeURIComponent(label.replace(/[^\w]+/g, '-'))}`;
+      const fileName = `${camera.name}-${clip.start.replace('T', '-')}`;
+      link.href = `${url}?download=1&as=${encodeURIComponent(fileName.replace(/[^\w]+/g, '-'))}`;
       link.download = '';
       link.click();
       return;
@@ -275,13 +345,3 @@ cardEl('rec-save').addEventListener('click', (e) => cardCommand(e.currentTarget,
   renderRecording(rec);
   setCardNote('Recording schedule saved.');
 }));
-
-cardEl('format').addEventListener('click', (e) => {
-  if (!card.disk) return;
-  const typed = window.prompt(`This permanently erases every recording on the SD card in "${card.camera.name}". Type FORMAT to continue.`);
-  if (typed !== 'FORMAT') return;
-  cardCommand(e.currentTarget, async (current) => {
-    await cardApi('/format', { method: 'POST', body: JSON.stringify({ confirm: typed, disk: card.disk.id }) });
-    if (current()) await loadCard();
-  });
-});

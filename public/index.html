@@ -6,29 +6,58 @@
   <title>SecureCam</title>
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
-  <header>
+<body data-own-building>
+  <!-- The top bar, the same on every signed-in page (nav.js fills it in).
+       Its items are all here from the start, so nothing moves after loading. -->
+  <header class="topbar">
     <a class="brand" href="/"><img src="/logo-mark-96.png" alt="" width="30" height="30">SecureCam</a>
-    <div class="actions">
-      <div class="alerts-wrap" id="alerts-wrap">
-        <button id="alerts-btn" aria-expanded="false" aria-controls="alerts-dropdown">
-          Alerts <span class="alert-count hidden" id="alert-count">0</span>
+    <nav class="nav-main" aria-label="Main">
+      <a href="/" data-nav="live" aria-current="page"><span class="nav-status" id="nav-status" aria-hidden="true"></span>Live<span class="sr-only" id="nav-status-text"></span></a>
+      <a href="/#alerts" data-nav="alerts" id="alerts-btn" aria-controls="alerts-panel" aria-expanded="false">Alerts <span class="nav-badge hidden" id="alert-count"></span></a>
+      <a href="/#recordings" data-nav="recordings" id="recordings-link">Recordings</a>
+      <a href="/detections.html" data-nav="people">People &amp; vehicles <span class="nav-badge info hidden" id="detection-count"></span></a>
+      <a href="/settings.html" data-nav="settings">Settings</a>
+      <a href="/help.html" data-nav="help">Help</a>
+    </nav>
+    <div class="nav-tools">
+      <select id="header-building" class="header-select" aria-label="Building"><option value="">Loading…</option></select>
+      <div class="account-menu" id="account-menu">
+        <button type="button" class="account-btn" id="account-btn" aria-haspopup="true" aria-expanded="false" aria-controls="account-dropdown">
+          <span class="avatar" id="account-avatar" aria-hidden="true"></span><span class="account-name skeleton" id="account-name"></span>
         </button>
-        <div id="alerts-dropdown" class="alerts-dropdown hidden">
-          <div class="alerts-dropdown-head">
-            <strong>Alerts</strong>
-            <button class="icon" id="ack-all-alerts">Acknowledge all</button>
-          </div>
-          <div id="alerts-list" class="alert-list"></div>
+        <div class="account-dropdown hidden" id="account-dropdown">
+          <p class="account-who" id="account-who"></p>
+          <a href="/settings.html">Settings</a>
+          <a href="/settings.html#security">Security</a>
+          <a href="/help.html">Help</a>
+          <button type="button" id="account-signout">Sign out</button>
         </div>
       </div>
-      <a class="detection-button" href="/detections.html" title="Name and review detected objects">
-        Detection <span class="detection-count hidden" id="detection-count">0</span>
-      </a>
-      <select id="header-building" class="header-select" aria-label="Building"></select>
-      <select id="user-menu" class="header-select" aria-label="Account menu"></select>
     </div>
   </header>
+
+  <!-- Opened by Alerts in the top bar. Escape or ✕ closes it. -->
+  <section class="alerts-panel hidden" id="alerts-panel" role="dialog" aria-labelledby="alerts-panel-title">
+    <div class="alerts-panel-head">
+      <h2 id="alerts-panel-title">Alerts <span class="hint" id="alerts-unread"></span></h2>
+      <button type="button" class="icon" id="ack-all-alerts">Mark all as read</button>
+      <button type="button" class="icon close-x" id="alerts-close" aria-label="Close alerts" title="Close (Esc)">✕</button>
+    </div>
+    <div class="alerts-tools">
+      <div class="chips" role="group" aria-label="Show">
+        <button type="button" class="chip active" data-alert-filter="">All</button>
+        <button type="button" class="chip" data-alert-filter="people">People</button>
+        <button type="button" class="chip" data-alert-filter="vehicles">Vehicles</button>
+        <button type="button" class="chip" data-alert-filter="unread">Unread</button>
+      </div>
+      <input type="search" id="alerts-search" placeholder="Search by name or camera" aria-label="Search alerts" autocomplete="off">
+    </div>
+    <div id="alerts-list" class="alert-list"></div>
+    <div class="alerts-foot">
+      <button type="button" class="linkish" id="alerts-saved">Saved clips</button>
+      <a class="linkish" href="/detections.html#settings">Alert settings</a>
+    </div>
+  </section>
 
   <main>
     <!-- The admin lands here. No cameras or floor plan until an account is
@@ -122,16 +151,21 @@
 
   <div id="alerts" class="toasts" aria-live="polite"></div>
 
-  <!-- Browse archived alert days; the ZIP is unpacked on demand -->
+  <!-- Saved clips: each day's alert clips, kept in a ZIP and unpacked on demand -->
   <div id="archive-modal" class="clip-modal hidden" role="dialog" aria-modal="true" aria-labelledby="archive-title">
     <div class="archive-panel">
       <div class="clip-bar">
-        <span id="archive-title">Archived alert clips</span>
-        <button class="icon" id="archive-close" title="Close (Esc)">✕</button>
+        <span id="archive-title">Saved clips</span>
+        <button class="icon" id="archive-close" aria-label="Close saved clips" title="Close (Esc)">✕</button>
       </div>
-      <div class="archive-body">
+      <div class="archive-empty hidden" id="archive-empty">
+        <p><strong>No saved clips yet.</strong> Each night the day's alert clips are saved here
+          and kept for 30 days. Your camera's SD card recordings are in Recordings.</p>
+        <button type="button" class="primary" id="archive-open-recordings">Open recordings</button>
+      </div>
+      <div class="archive-body" id="archive-body">
         <div id="archive-days" class="archive-days"></div>
-        <div id="archive-clips" class="archive-clips"><p class="hint">Choose a day to browse its alert clips.</p></div>
+        <div id="archive-clips" class="archive-clips"></div>
       </div>
     </div>
   </div>
@@ -142,7 +176,7 @@
       <div class="clip-bar">
         <span id="clip-title"></span>
         <button type="button" id="clip-full" class="hidden">Load full quality</button>
-        <button class="icon" id="clip-close" title="Close (Esc)">✕</button>
+        <button class="icon" id="clip-close" aria-label="Close" title="Close (Esc)">✕</button>
       </div>
       <video id="clip-video" controls playsinline></video>
       <img id="clip-still" class="clip-still hidden" alt="Alert snapshot">
@@ -150,43 +184,49 @@
     </div>
   </div>
 
-  <!-- Full-screen single-camera view -->
+  <!-- Full-screen single-camera view. Its status pill comes from the same
+       place as the main feed's (liveState in app.js). -->
   <div class="focus hidden" id="focus" role="dialog" aria-modal="true" aria-labelledby="focus-name">
     <div class="focus-bar">
       <span class="name" id="focus-name"></span>
+      <span class="live-pill" id="focus-live" role="status"></span>
       <div class="tools">
         <span class="quality" id="focus-quality"></span>
         <button id="focus-sound" class="hidden" title="Turn sound on or off"></button>
-        <button id="focus-hd" title="Switch quality">HD</button>
-        <button id="card-btn" class="hidden" aria-expanded="false" title="SD card recordings and zoom">Card</button>
-        <button id="focus-fullscreen" title="Fullscreen">⛶</button>
-        <button id="focus-close" title="Close (Esc)">✕</button>
+        <button id="focus-hd" class="hidden" title="Switch picture quality"></button>
+        <button id="focus-zone" title="Choose where this camera looks for people and vehicles">Detection area</button>
+        <button id="card-btn" class="hidden" aria-expanded="false" aria-controls="card-panel" title="Recordings on the camera's SD card">Recordings</button>
+        <button id="focus-fullscreen" aria-label="Fullscreen" title="Fullscreen">⛶</button>
+        <button id="focus-close" aria-label="Close" title="Close (Esc)">✕</button>
       </div>
     </div>
     <div class="focus-video">
       <video muted playsinline autoplay></video>
-      <button id="focus-zone" class="focus-zone-btn" title="Modify detection zones for this camera">Modify Zone</button>
+      <div class="live-overlay hidden" id="focus-overlay"></div>
       <div class="focus-note hidden" id="focus-note"></div>
     </div>
-    <aside id="card-panel" class="card-panel hidden" aria-label="SD card and camera controls">
-      <p id="card-note" class="card-note" role="status"></p>
-      <div id="card-zoom-box">
-        <label for="card-zoom">Zoom</label>
-        <input type="range" id="card-zoom" step="1">
-      </div>
-      <button type="button" id="card-snap">Save a snapshot</button>
-      <h3>Recordings</h3>
+    <!-- Recordings on the camera's SD card. Nothing that erases anything is
+         here: erasing the card is in Settings → Storage. -->
+    <aside id="card-panel" class="card-panel hidden" aria-labelledby="card-title">
+      <h3 class="card-title" id="card-title">Recordings</h3>
       <div class="card-days">
         <button type="button" id="card-prev" aria-label="Previous day">‹</button>
         <input type="date" id="card-date" aria-label="Day">
         <button type="button" id="card-next" aria-label="Next day">›</button>
       </div>
+      <p id="card-note" class="card-note" role="status"></p>
       <div id="card-timeline" class="card-timeline"></div>
-      <div class="card-scale" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
+      <div class="card-scale" aria-hidden="true"><span>12 AM</span><span>6 AM</span><span>Noon</span><span>6 PM</span><span>12 AM</span></div>
       <div id="card-list" class="card-list"></div>
+      <h3>Camera</h3>
+      <div id="card-zoom-box">
+        <label for="card-zoom">Zoom</label>
+        <input type="range" id="card-zoom" step="1">
+      </div>
+      <button type="button" id="card-snap">Save a snapshot</button>
       <div id="card-recording">
         <h3>Motion recording</h3>
-        <label class="check"><input type="checkbox" id="card-rec-on"> Record to the card</label>
+        <label class="check"><input type="checkbox" id="card-rec-on"> Record motion to the SD card</label>
         <div class="card-hours">
           <label for="card-rec-from">From hour</label>
           <input type="number" id="card-rec-from" min="0" max="23">
@@ -196,11 +236,8 @@
         </div>
         <p id="card-rec-note" class="hint"></p>
       </div>
-      <div id="card-storage-box">
-        <h3>SD card</h3>
-        <p id="card-storage" class="hint"></p>
-        <button type="button" class="danger" id="card-format">Erase card…</button>
-      </div>
+      <p class="hint card-links">Card space and erasing: <a href="/settings.html#storage">Settings → Storage</a> ·
+        <button type="button" class="linkish" id="card-saved">Saved clips</button></p>
     </aside>
   </div>
 
@@ -274,12 +311,19 @@
       </select>
 
       <div id="fields-reolink">
+        <!-- When editing, the camera's address is hidden until "Show" is pressed. -->
         <label for="cam-host">Camera IP or hostname</label>
-        <input type="text" id="cam-host" placeholder="192.168.1.50 or mycamera.example.com" autocomplete="off">
-        <label for="cam-password">Password</label>
-        <input type="password" id="cam-password" autocomplete="new-password">
-        <button type="button" id="cam-advanced-toggle" class="linkish">Advanced options ▸</button>
-        <div id="cam-advanced" class="hidden">
+        <div class="concealable" id="cam-host-box">
+          <input type="text" id="cam-host" placeholder="192.168.1.50 or mycamera.example.com" autocomplete="off">
+          <p class="concealed-text">Address hidden <button type="button" class="linkish" data-reveal="cam-host-box">Show</button></p>
+        </div>
+        <label for="cam-password">Camera password</label>
+        <div class="password-field">
+          <input type="password" id="cam-password" autocomplete="new-password">
+          <button type="button" class="reveal-btn" id="cam-password-show" aria-controls="cam-password" aria-pressed="false">Show</button>
+        </div>
+        <details id="cam-advanced" class="advanced">
+          <summary>Advanced options</summary>
           <div class="row-2">
             <div>
               <label for="cam-port">RTSP port</label>
@@ -290,35 +334,38 @@
               <input type="text" id="cam-username" placeholder="admin" autocomplete="off" pattern="[A-Za-z0-9]*" title="Letters and numbers only">
             </div>
           </div>
-          <label for="cam-api-port">Card access port (SD recordings and zoom)</label>
+          <label for="cam-api-port">Recordings access port (SD card and zoom)</label>
           <input type="text" id="cam-api-port" inputmode="numeric" placeholder="Blank = off. The camera's HTTPS port is 443">
           <label class="check"><input type="checkbox" id="cam-api-secure" checked> Encrypted (HTTPS)</label>
           <div class="hint">Turn on HTTPS in the Reolink app's Server Settings. Only untick Encrypted on your own
             home network: over the internet, plain HTTP exposes the camera's password.</div>
-        </div>
+        </details>
         <div class="hint">Turn on RTSP first in the Reolink app: Settings → Network → Advanced → Port Settings.
           Find the IP address in the app under Device Info or in your router's device list.</div>
         <details id="cam-help" class="help-box">
-          <summary>Need help? Port forwarding &amp; DDNS setup</summary>
-          <ol>
-            <li>Power on the camera and connect it to your router.</li>
-            <li>Find its IP in the Reolink app (Device Info) or your router's device list.</li>
-            <li>Reserve that IP in your router (DHCP reservation) so it never changes.</li>
-            <li>Forward port 554 (TCP) from your router to the camera's IP.</li>
-            <li>If your public IP changes, set up a free DDNS name (e.g. TP-Link DDNS) and use that name here.</li>
-            <li>Make sure RTSP is enabled on the camera (Reolink app → Network → Advanced → Port Settings).</li>
-          </ol>
-          <p class="hint">Typing a LAN IP (like 192.168.x.x) only works from inside your network. From a hosted server, use your public IP or DDNS name.</p>
+          <summary>Watching from outside your home: read this first</summary>
+          <p><strong>Safest: a VPN.</strong> Tailscale or WireGuard connects this server to your home
+            network privately, so nothing on your router is opened to the internet. Then use the
+            camera's home address (like 192.168.1.50) here.</p>
+          <p><strong>The risk of port forwarding.</strong> Forwarding a router port puts the camera's
+            login page in front of everyone on the internet. People scan for exposed cameras all day,
+            and a weak or reused password, or an old camera firmware, lets them watch your home.</p>
+          <p>If you forward ports anyway: give the camera a long password used nowhere else, keep its
+            firmware up to date, forward only port 554 (video) and 443 (recordings, encrypted),
+            and never port 80. A home address (192.168.x.x) only works from inside your network.</p>
         </details>
       </div>
 
       <div id="fields-generic" class="hidden">
         <label for="cam-url">Stream URL</label>
-        <input type="text" id="cam-url" placeholder="rtsp://user:pass@192.168.1.50:554/stream1" title="Use a standard RTSP URL">
-        <div class="hint">The grid uses a lower-bandwidth view where available; the full view loads the original.</div>
+        <div class="concealable" id="cam-url-box">
+          <input type="text" id="cam-url" placeholder="rtsp://user:pass@192.168.1.50:554/stream1" title="Use a standard RTSP URL">
+          <p class="concealed-text">Address hidden <button type="button" class="linkish" data-reveal="cam-url-box">Show</button></p>
+        </div>
+        <div class="hint">The main feed uses a lower-bandwidth view where available; the full view loads the original.</div>
       </div>
 
-      <label class="check"><input type="checkbox" id="cam-enabled" checked> Enabled</label>
+      <label class="check"><input type="checkbox" id="cam-enabled" checked> Camera on (show its video and look for people and vehicles)</label>
 
       <div class="test-result hidden" id="cam-test-result" role="status"></div>
       <div class="error" id="cam-error" role="alert"></div>
@@ -422,7 +469,9 @@
     <div class="tile">
       <div class="video-box" title="Open camera">
         <video muted playsinline autoplay></video>
-        <div class="overlay"></div>
+        <!-- Says "Live" only once frames are really playing (liveState in app.js). -->
+        <span class="live-pill" role="status"></span>
+        <div class="live-overlay hidden"></div>
       </div>
       <div class="bar">
         <div class="labels">
@@ -430,9 +479,8 @@
           <span class="location"></span>
         </div>
         <div class="tools">
-          <span class="badge"></span>
-          <button class="icon" data-action="open" title="Open full view">⛶</button>
-          <button class="icon" data-action="edit" title="Edit">✎</button>
+          <button class="icon" data-action="open" title="Open full view" aria-label="Open full view">⛶</button>
+          <button class="icon" data-action="edit" title="Edit camera" aria-label="Edit camera">✎</button>
         </div>
       </div>
     </div>
@@ -440,6 +488,7 @@
 
   <script src="/vendor/hls.js/hls.min.js"></script>
   <script src="/object-details.js"></script>
+  <script src="/nav.js"></script>
   <script src="/account-bar.js"></script>
   <script src="/app.js"></script>
   <script type="module" src="/plan3d.js"></script>
