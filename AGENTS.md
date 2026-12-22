@@ -39,6 +39,8 @@ h264 even when the stream is H.265). RTSP must be enabled in the Reolink app.
 | `public/plan3d.js`, `public/plan-rules.js` | The 3D building layout (three.js) and its geometry rules |
 | `server/frames.js` | Pictures and video cut from the live grid stream on disk |
 | `server/parked.js`, `server/visitors.js` | Which parked vehicle is this; is this really a person or animal |
+| `public/nav.js` | The shared top bar (account menu, badges, health dot) and `ui` helpers: one time format, alert text without IDs, confidence in words, toasts |
+| `public/settings.html`/`settings.js`, `help.html` | Settings (status, storage with SD card erase, retention & privacy, security) and Help |
 | `public/` | `index.html` + `app.js` (dashboard), `detections.html` + `detections.js`, `login.html`/`setup.html`/`signup.html`/`forgot.html`/`reset.html` + `login.js` + `auth.css`, `style.css` |
 
 ## Public home page
@@ -142,8 +144,10 @@ and for a clear gap between this area and the building layout.
 - Adding a camera is the dashed **Add camera** box (`#add-btn`), always last in
   the side column (`renderSideCams` inserts pictures before it). There is no
   add button in the top bar.
-- **Archives** is in the account menu, not the top bar. The Detection page's
-  menu goes to `/#archives`, which opens it on the dashboard.
+- **Saved clips** (the nightly alert-clip archives, once called Archives) opens
+  from the Alerts panel, the Recordings panel and Settings → Retention &
+  privacy. Other pages link to `/#saved-clips`; `/#alerts` and `/#recordings`
+  likewise open those on the dashboard (`handleHash` in `app.js`).
 
 - `GET /api/cameras/:id/still` answers `{url, at, source}` and the page asks
   every 15s. The picture is the newest frame of the grid stream, decoded from
@@ -154,11 +158,50 @@ and for a clear gap between this area and the building layout.
 - The last picture survives restarts and outages. `forgetStill` drops it when a
   camera is edited or removed, since the address may be another camera's.
 
+## Top bar, labels and honest states (customer UX, Phase 1)
+
+From a customer walkthrough (Dec 2026). Phase 2, a redesign, is not done.
+
+- **One top bar on every signed-in page:** `Live | Alerts | Recordings |
+  People & vehicles | Settings | Help`, the building list and an account menu
+  (avatar, Settings / Security / Help / Sign out). Its markup is written out in
+  each page's HTML (index, detections, zones, settings, help) with
+  `aria-current` on the page's item, so nothing moves after loading; `nav.js`
+  only fills in names, badges and the health dot. A new item goes into every
+  page's copy. Pages that manage the building list themselves have
+  `<body data-own-building>`.
+- **Never say "Live" over a black picture.** `liveState()` in `app.js` is the
+  one source for the main feed and the full view: `Connecting… 12s` (spinner)
+  until frames really play, `Live • ~2s delay` (hls.js latency), `Offline since
+  8:41 AM` with **Retry now** (`POST /api/cameras/:id/restart`; `since` comes
+  from `streams.status`), or `Camera off`.
+- **One time format** (`ui.time` / `ui.when`: "8:41 AM", "Today, 8:41 AM").
+  Alerts never show internal IDs (`ui.alertText`: "A car at Driveway").
+  Confidence is in words (`ui.match`, `ui.sure`), not percentages.
+- Renames: Card → **Recordings**, Detection → **People & vehicles**, Objects to
+  name → **Needs review**, Flicker guard → **Ignore repeats for**, Modify Zone →
+  **Detection area**, Acknowledge all → **Mark all as read**, Archives →
+  **Saved clips**. The × on an object card is **Ignore**, with an Undo toast.
+- The Alerts panel (`#alerts-panel`) has ✕, Escape, an unread count, filters
+  (People / Vehicles / Unread), search, and lists people first.
+- Detection settings (bottom of People & vehicles, `#settings`) keep Save
+  disabled until the saved values are loaded, then say "Saved ✓". New
+  detections show a "New detections — Refresh" pill instead of redrawing cards
+  under someone typing a name.
+- **No destructive action beside playback:** erasing an SD card is only in
+  Settings → Storage, behind typing ERASE.
+- Edit camera hides the camera's address behind "Show" and has a show/hide
+  password toggle. Advanced options is a `<details>`, so its chevron is always
+  right.
+
 ## SD card access (Reolink HTTP API)
 
-The full view has a **Card** button for Reolink cameras that have a **card
-access port** (`apiPort`, under Advanced options). Blank means off, so the
-password is never sent to a port nobody chose.
+The full view has a **Recordings** button (and the top bar a Recordings item)
+for Reolink cameras that have a **recordings access port** (`apiPort`, under
+Advanced options). Blank means off, so the password is never sent to a port
+nobody chose. The panel opens on today, groups clips by hour (newest first) and
+shows pictures of who that camera saw in each hour (`/api/sightings` with
+`cameraId`, `since`, `until`); clicking one plays the recording from then.
 
 - `apiSecure` (default on) means HTTPS. The camera's certificate is self-signed
   and is not verified. Plain HTTP puts the admin password on the wire in clear
@@ -279,8 +322,8 @@ asked for this explicitly after seeing a first-sighting popup. `MIN_SIGHTINGS`
 in `server/database.js` is 3 and gates the objects/sightings/alerts API queries
 *and* alert creation. Records are still written from the first sighting so
 re-identification has a history — only the UI and alerts stay quiet. The
-dashboard has a **Detection** button (with a badge) linking to `/detections.html`,
-where the owner names objects and browses sightings. Embeddings are only stored
+top bar's **People & vehicles** item (badge: how many need review) links to
+`/detections.html`, where the owner names objects and browses sightings. Embeddings are only stored
 server-side — API responses never include them. Model files are downloaded once
 from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
 
@@ -373,8 +416,9 @@ The building layout is a three.js scene (the owner asked for it to look 3D and
   zooms the whole page out to fit its widest element and keeps that zoom after
   rotation (the bar was 1034px wide on a 440px iPhone, so everything below it
   looked shrunk). The bar wraps at any width, and at 700px or less it becomes
-  a three-line grid (`header` rules in `style.css`). A new top-bar button
-  needs a `grid-area` there.
+  a grid (`header.topbar` rules in `style.css`): brand and account, the links
+  (scrolling sideways), the building, the admin's account chooser. A new
+  top-bar control outside `.nav-main` needs a `grid-area` there.
 
 ### No overlaps, adding buildings
 
