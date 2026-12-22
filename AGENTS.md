@@ -238,8 +238,8 @@ else later usually becomes a new object.
 **A vehicle only gets a record of its own from a picture at least 0.5 sure** and
 24x16 pixels or larger (`NEW_VEHICLE_CONFIDENCE` in `detection.js`). On the
 owner's cameras every false "car" (a recycling bin, blurs, a row of bins as a
-bus) was 0.46 or less, the real ones 0.48 and up; 941 car records were made in
-one day before this. Less sure pictures still count for a known vehicle.
+bus) was 0.46 or less, the real ones 0.48 and up; 791 car records were made in
+24 hours before this. Less sure pictures still count for a known vehicle.
 
 **Recent sightings shows one picture per visit**: a new object's first three
 sightings are recorded seconds apart (so it can be named soon), and the list
