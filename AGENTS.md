@@ -137,6 +137,14 @@ others are small still pictures to its right (`renderSideCams`; a row below it
 on a phone), and clicking one makes it the main feed. The owner asked for this,
 and for a clear gap between this area and the building layout.
 
+- No text above the main feed (the owner removed the "Showing …" line), only
+  a small gap under the top bar.
+- Adding a camera is the dashed **Add camera** box (`#add-btn`), always last in
+  the side column (`renderSideCams` inserts pictures before it). There is no
+  add button in the top bar.
+- **Archives** is in the account menu, not the top bar. The Detection page's
+  menu goes to `/#archives`, which opens it on the dashboard.
+
 - `GET /api/cameras/:id/still` answers `{url, at, source}` and the page asks
   every 15s. The picture is the newest frame of the grid stream, decoded from
   the HLS segment already on disk, so it costs the camera nothing.
@@ -248,6 +256,8 @@ from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
 
 ## Building layout (3D, three.js)
 
+The section is titled just **Layout**.
+
 The building layout is a three.js scene (the owner asked for it to look 3D and
 "really good", and it must stay smooth on a phone).
 
@@ -265,11 +275,31 @@ The building layout is a three.js scene (the owner asked for it to look 3D and
   the lawn, a room's is % of the building's inside, a camera's marker is % of
   its room (of the lawn when outside), rotation in 45° steps, 0 = north.
   The saved data and the API are the same as before the 3D version.
-- Names and buttons are ordinary HTML over the canvas (`#plan3d-labels`),
-  moved each drawn frame with `el.style.transform`. `placeTags()` keeps them
-  off each other, off the cameras and off the corner buttons, inside the
-  board, and draws a line from a camera's name to its camera when the name had
-  to move away.
+- **Room and building names are painted on the ground** (canvas textures on
+  flat planes, `layoutNames()`), in the top-left corner *as seen on screen*:
+  they turn with the view in quarter turns and are re-laid out when it passes
+  45°. A room's name is on its floor; the building's name is outside, on the
+  grass or parking lot, in the lot's top-left corner, and parking bays keep
+  off it. In Edit mode, clicking a painted name renames it (the floor around
+  a room's name counts too, for fingers); dragging the building's name turns
+  the view instead of moving the building. The HTML name buttons still exist
+  for the keyboard and only show when focused.
+- Other names and buttons are ordinary HTML over the canvas
+  (`#plan3d-labels`), moved each drawn frame with `el.style.transform`.
+  `placeTags()` keeps them off each other, off the cameras, off the painted
+  names and off the board's own buttons, inside the board, and draws a line
+  from a camera's name to its camera when the name had to move away. A room's
+  "+ camera" (and ✕) sit in its bottom-left corner on screen.
+- **The board's buttons are inside it:** top left the toolbar
+  (`#plan3d-bar`: building list, Edit/Done, "+ Room", "+ Outside camera"),
+  right a column (2D/3D, zoom, reset, and the round ground toggle).
+- **Ground toggle:** each building's outdoor area is grass or a parking lot
+  (`buildings.ground`, `PUT /api/buildings/:id/ground`, owner-checked like
+  every building route). It works while the layout is locked. It only
+  changes the outdoor area, never the rooms (the owner's rule), and a parking
+  lot covers the whole slab: no grass or trees are left.
+- The building's outer walls are taller than room walls (`H_OUT`) with a
+  coping on top; room walls stay low so the rooms can be seen into.
 - **Phone budget, keep it:** Lambert materials, low-poly shapes, instanced
   trees, small canvas textures made in code, pixel ratio capped, one shadow map
   redrawn only when the layout changes, and a frame is drawn only when
@@ -291,9 +321,10 @@ The building layout is a three.js scene (the owner asked for it to look 3D and
 
 - The layout **always opens locked**: `planEditing` in `public/app.js` starts
   false on every page load. Locked, it is a picture: clicking a camera (to
-  view it), "+ camera", "+ Outside Camera" and the building's corner resize
-  handle work. The **Edit** button above the board (`setPlanEditing`) shows the
-  resize handles, the cameras' move/rotate circles, the room ✕ and "+ Room",
+  view it), "+ camera", "+ Outside camera", the ground toggle, an empty
+  building's "+ Add a room" and the building's corner resize handle work.
+  The **Edit** button in the board's toolbar (`setPlanEditing`) shows the
+  resize handles, the cameras' rotate circles, the room ✕ and "+ Room",
   and enables dragging and renaming. Every handler in `plan3d.js` that changes
   the layout starts with `if (!editing) return;` and the controls are hidden
   by `.floorplan-board:not(.editing)` rules. A new layout control needs both.
@@ -328,11 +359,17 @@ The building layout is a three.js scene (the owner asked for it to look 3D and
   never on top of an existing room, and may now touch the building's back
   wall (`ROOM_LIMITS.minY` is 0). New cameras start on a wall of their room
   facing in (`defaultMarker`); outside ones face away from the building.
-- In Edit mode a camera can be dragged anywhere in its room, stepped through
-  twelve wall positions with its arrow button (the arrow shows which way it
-  will go on screen), and turned 45° with ↻. Keys on a focused camera: Enter
-  shows it, P steps, R turns. Arrow keys on a room name, a resize handle or
-  the building name move or resize it the way it looks on screen.
+- In Edit mode a camera can be dragged anywhere in its room and turned 45°
+  with ↻. **Dragged within `SNAP` of a wall it goes onto the wall** and looks
+  away from it (`snapToWall` in `plan-rules.js`): a room's walls from inside,
+  the building's outer walls from outside for an outside camera, corners
+  included. A camera on a wall (`wallSide`) is drawn on an arm and plate
+  instead of a pole. The owner removed the old "step along the walls" button.
+  Keys on a focused camera: Enter shows it, arrow keys move it (leaving a
+  wall takes one bigger step), R turns. Arrow keys on a room name, a resize
+  handle or the building name move or resize it the way it looks on screen.
+- A building with no rooms shows "**+ Add a room** to this building"; the
+  button opens the room dialog even while locked (`openRoomDialog(true)`).
 - The Building list ends with **"+ Add New..."** (`PLAN_ADD_BUILDING`): it
   asks for a name, creates the building and switches to it (empty, centred on
   the grass by the server's default layout). It works while the layout is

@@ -8,8 +8,8 @@
 // only when something on screen actually changed.
 import * as THREE from '/vendor/three/three.module.js';
 import {
-  PLOT, WALL, buildingRect, interiorRect, roomRect, cameraPoint, markerAt, percent,
-  roomLimits, constrainRoom, constrainBuilding, spotsFor, nearestSpot, planProblems, changeFits,
+  PLOT, WALL, CAM_PAD, SNAP, buildingRect, interiorRect, roomRect, cameraPoint, markerAt, percent,
+  roomLimits, constrainRoom, constrainBuilding, changeFits, snapToWall, wallSide,
 } from '/plan-rules.js';
 
 const host = window.planHost;
@@ -20,14 +20,22 @@ const buildingNameEl = document.getElementById('floorplan-outline-name');
 const buildingResizeEl = document.getElementById('floorplan-building-resize');
 const emptyEl = document.getElementById('floorplan-empty');
 const modeButton = document.getElementById('plan3d-mode');
+const groundButton = document.getElementById('plan3d-ground');
+const toolbar = document.getElementById('plan3d-bar');
 
 const MARGIN = 12;        // lawn around the plan, where the trees stand
-const H_OUT = 4.2;        // outer wall height
+const H_OUT = 5.8;        // outer wall height (taller than the rooms' walls)
 const H_ROOM = 3.2;       // room wall height
 const ROOM_WALL = 0.5;
 const SLAB = 0.4;         // the building's floor
 const ROOM_FLOOR = SLAB + 0.04;
-const POLE = 6.2;         // a camera stands on a pole so it shows above the walls
+const POLE = 6.2;         // a free-standing camera is on a pole so it shows above the walls
+const ARM = 1.4;          // a camera on a wall sits this far out from it
+const ROOM_MOUNT = ROOM_FLOOR + H_ROOM - 0.9;  // how high a camera on a room wall is
+const OUTSIDE_MOUNT = H_OUT - 1;               // and on the building's outside
+const KERB = 0.14;        // a parking lot's pavement around the building: this high
+const KERB_W = 3;         // and this wide
+const CAM_R_OUT = 2.55;   // how far an outside camera on the wall is from it (plan-rules.js)
 const CAM_SIZE = 2.1;     // cameras are drawn larger than life so they are easy to see and tap
 const TILT = 0.95;        // default view: this far from straight down (radians)
 const ACCENT = 0x3b82f6;
@@ -139,6 +147,24 @@ function start() {
     g.fillRect(0, 0, 2, s);
   });
 
+  const asphalt = paint(128, (g, s) => {
+    g.fillStyle = '#454b54';
+    g.fillRect(0, 0, s, s);
+    for (let i = 0; i < 1400; i += 1) {
+      g.fillStyle = ['#3d434b', '#4d535c', '#41464e', '#555b64'][Math.floor(rand() * 4)];
+      g.fillRect(rand() * s, rand() * s, 1 + rand() * 1.5, 1 + rand() * 1.5);
+    }
+  });
+  asphalt.repeat.set(PLOT.w / 16, PLOT.d / 16);
+
+  const concrete = paint(64, (g, s) => {
+    g.fillStyle = '#c9ccd1';
+    g.fillRect(0, 0, s, s);
+    g.fillStyle = '#b3b7bd';
+    g.fillRect(0, 0, s, 1.5);
+    g.fillRect(0, 0, 1.5, s);
+  });
+
   const glow = paint(128, (g, s) => {
     const fill = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
     fill.addColorStop(0, 'rgba(0, 0, 0, .55)');
@@ -153,6 +179,11 @@ function start() {
     grass: lambert(0xffffff, { map: grass }),
     slab: lambert(0xffffff, { map: tiles }),
     wall: lambert(0xf3f4f6),
+    coping: lambert(0xcfd4db),
+    asphalt: lambert(0xffffff, { map: asphalt }),
+    pavement: lambert(0xffffff, { map: concrete }),
+    kerb: lambert(0xd9dce0),
+    paint: lambert(0xf8fafc),
     roomWall: lambert(0xfbfbfc),
     wallActive: lambert(0x93c5fd),
     pole: lambert(0x9aa3af),
@@ -210,6 +241,14 @@ function start() {
     mesh.position.set(x, y, z);
     mesh.scale.set(sx, sy, sz);
   };
+  // Four walls standing on the inside of a rectangle.
+  function layoutBox(walls, rect, height, thick, floorY) {
+    const y = floorY + height / 2;
+    place(walls[0], rect.x + rect.w / 2, y, rect.z + thick / 2, rect.w, height, thick);
+    place(walls[1], rect.x + rect.w / 2, y, rect.z + rect.d - thick / 2, rect.w, height, thick);
+    place(walls[2], rect.x + thick / 2, y, rect.z + rect.d / 2, thick, height, rect.d - 2 * thick);
+    place(walls[3], rect.x + rect.w - thick / 2, y, rect.z + rect.d / 2, thick, height, rect.d - 2 * thick);
+  }
 
   // The lawn: a slab of earth with grass on top, like an architect's model.
   const earth = solid(geo.box, mat.soil, { cast: false });
@@ -222,6 +261,9 @@ function start() {
 
   // Trees along the two far edges, low bushes along the near ones (where
   // tall trees would hide the lawn). All of them stand outside the plan.
+  // A parking lot has none of them, nor the grass.
+  const greenery = new THREE.Group();
+  world.add(greenery);
   {
     const trees = [];
     const bushes = [];
@@ -258,8 +300,94 @@ function start() {
     });
     for (const mesh of [trunks, crowns, shrubs]) {
       mesh.castShadow = true;
-      world.add(mesh);
+      greenery.add(mesh);
     }
+  }
+
+  // A parking lot instead of the lawn (the owner's choice per building): the
+  // whole slab is tarmac, edged by a kerb, with a pavement round the building
+  // and painted bays. No grass and no trees are left.
+  const parkingGroup = new THREE.Group();
+  parkingGroup.visible = false;
+  world.add(parkingGroup);
+  const tarmac = solid(geo.flat, mat.asphalt, { cast: false });
+  place(tarmac, PLOT.w / 2, 0.03, PLOT.d / 2, PLOT.w + 2 * MARGIN, 1, PLOT.d + 2 * MARGIN);
+  const kerbs = [0, 1, 2, 3].map(() => solid(geo.box, mat.kerb));
+  layoutBox(kerbs, { x: -MARGIN, z: -MARGIN, w: PLOT.w + 2 * MARGIN, d: PLOT.d + 2 * MARGIN }, 0.35, 0.8, 0);
+  const pavement = solid(geo.box, mat.pavement, { cast: false });
+  const BAYS = 260;
+  const bayLines = new THREE.InstancedMesh(geo.box, mat.paint, BAYS);
+  bayLines.receiveShadow = true;
+  bayLines.count = 0;
+  parkingGroup.add(tarmac, ...kerbs, pavement, bayLines);
+
+  // Painted bays in the strips of tarmac around the building: one row along
+  // the pavement, and a second row facing it across a driving lane where
+  // there is room.
+  function layoutParking(rect) {
+    const p = { x: rect.x - KERB_W, z: rect.z - KERB_W, w: rect.w + 2 * KERB_W, d: rect.d + 2 * KERB_W };
+    place(pavement, p.x + p.w / 2, KERB / 2, p.z + p.d / 2, p.w, KERB, p.d);
+    concrete.repeat.set(p.w / 3, p.d / 3);
+    const dummy = new THREE.Object3D();
+    let n = 0;
+    const keepOff = labelBox(buildingLabel, 0.8);
+    const line = (x, z, w, d) => {
+      if (n >= BAYS) return;
+      if (keepOff && x + w / 2 > keepOff.x0 && x - w / 2 < keepOff.x1
+        && z + d / 2 > keepOff.z0 && z - d / 2 < keepOff.z1) return;
+      dummy.position.set(x, 0.06, z);
+      dummy.scale.set(w, 0.04, d);
+      dummy.updateMatrix();
+      bayLines.setMatrixAt(n, dummy.matrix);
+      n += 1;
+    };
+    const BAY = 5.5;       // width of one bay
+    const LENGTH = 9;      // and how deep (shorter in a narrow strip, down to SHORT)
+    const SHORT = 6;
+    const LANE = 12;       // the driving lane between two rows
+    const EDGE = 1.5;      // kept clear along the kerb
+    // A row of bays whose lines run across a strip: `start` is the edge the
+    // cars nose up to, `dir` +1 or -1 into the strip.
+    const rowAcrossZ = (start, dir, x0, x1, deep = LENGTH) => {
+      for (let x = x0; x <= x1 + 0.01; x += BAY) line(x, start + dir * deep / 2, 0.35, deep);
+      line((x0 + x1) / 2, start, x1 - x0, 0.35);
+    };
+    const rowAcrossX = (start, dir, z0, z1, deep = LENGTH) => {
+      for (let z = z0; z <= z1 + 0.01; z += BAY) line(start + dir * deep / 2, z, deep, 0.35);
+      line(start, (z0 + z1) / 2, 0.35, z1 - z0);
+    };
+    // One row as deep as the strip allows, or two facing rows across a lane.
+    const fill = (strip, row, near, far, ends) => {
+      const room = strip.to - strip.from;
+      if (room < SHORT) return;
+      if (room >= 2 * LENGTH + LANE) {
+        row(near, near === strip.from ? 1 : -1, ...ends);
+        row(far, far === strip.from ? 1 : -1, ...ends);
+      } else {
+        row(near, near === strip.from ? 1 : -1, ...ends, Math.min(LENGTH, room - 0.5));
+      }
+    };
+    const span = (from, to) => {
+      const count = Math.floor((to - from) / BAY);
+      const used = count * BAY;
+      return count > 0 ? [from + (to - from - used) / 2, from + (to - from - used) / 2 + used] : null;
+    };
+    const across = span(EDGE + 1, PLOT.w - EDGE - 1);
+    const front = { from: p.z + p.d + 0.6, to: PLOT.d - EDGE };
+    const back = { from: EDGE, to: p.z - 0.6 };
+    if (across) {
+      fill(front, rowAcrossZ, front.from, front.to, across);
+      fill(back, rowAcrossZ, back.to, back.from, across);
+    }
+    const along = span(Math.max(p.z, back.to - 0.01), Math.min(p.z + p.d, front.from));
+    if (along) {
+      const left = { from: EDGE, to: p.x - 0.6 };
+      const right = { from: p.x + p.w + 0.6, to: PLOT.w - EDGE };
+      fill(left, rowAcrossX, left.to, left.from, along);
+      fill(right, rowAcrossX, right.from, right.to, along);
+    }
+    bayLines.count = n;
+    bayLines.instanceMatrix.needsUpdate = true;
   }
 
   // The building: a floor and four outer walls, resized by moving and scaling.
@@ -273,15 +401,15 @@ function start() {
     wall.userData = { kind: 'building' };
     return wall;
   });
-  buildingGroup.add(slab, ...outerWalls);
+  // A slightly wider, darker cap along the top of the outer walls.
+  const coping = [0, 1, 2, 3].map(() => {
+    const cap = solid(geo.box, mat.coping);
+    cap.userData = { kind: 'building' };
+    return cap;
+  });
+  const buildingLabel = makeLabel({ kind: 'building', name: true }, 0x1e293b, 0.72);
+  buildingGroup.add(slab, ...outerWalls, ...coping, buildingLabel.mesh);
 
-  function layoutBox(walls, rect, height, thick, floorY) {
-    const y = floorY + height / 2;
-    place(walls[0], rect.x + rect.w / 2, y, rect.z + thick / 2, rect.w, height, thick);
-    place(walls[1], rect.x + rect.w / 2, y, rect.z + rect.d - thick / 2, rect.w, height, thick);
-    place(walls[2], rect.x + thick / 2, y, rect.z + rect.d / 2, thick, height, rect.d - 2 * thick);
-    place(walls[3], rect.x + rect.w - thick / 2, y, rect.z + rect.d / 2, thick, height, rect.d - 2 * thick);
-  }
 
   // ---------- state ----------
   let model = { building: null, rooms: [], cameras: [] };
@@ -293,7 +421,7 @@ function start() {
   const roomParts = new Map();   // room id -> { floor, walls, map }
   const cameraParts = new Map(); // camera id -> { group, head, hood, led, ring, wedge }
   const tags = new Map();        // key -> a floating name or button
-  let pickables = [slab, ...outerWalls];
+  let pickables = [];
 
   function readModel() {
     const building = host.building();
@@ -317,6 +445,7 @@ function start() {
         id: building.id, name: building.name,
         x: Number(building.planX ?? 12), y: Number(building.planY ?? 14),
         w: Number(building.planW ?? 80), h: Number(building.planH ?? 75),
+        ground: building.ground === 'parking' ? 'parking' : 'grass',
       },
       rooms,
       cameras,
@@ -340,6 +469,139 @@ function start() {
     return true;
   }
 
+  // ---------- names painted on the floor ----------
+  // Each building and room has its name painted on its floor in the corner
+  // that is top left on screen, reading the right way up. Turning the view
+  // past 45° moves the names to the new top-left corner.
+  let turn = 0; // the view's quarter turn the names are laid out for
+
+  function makeLabel(userData, color, opacity) {
+    const material = new THREE.MeshLambertMaterial({
+      color, transparent: true, opacity, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(geo.flat, material);
+    mesh.receiveShadow = true;
+    mesh.userData = userData;
+    return { mesh, text: null, aspect: 1, h: 0, len: 0, center: null, up: null, right: null };
+  }
+
+  // The name as a white picture (the material gives it its colour), in
+  // spaced capitals like the lettering on an architect's model.
+  function setLabelText(label, text) {
+    if (label.text === text) return false;
+    label.text = text;
+    const chars = [...String(text || '').toUpperCase()].slice(0, 40);
+    const size = 64;
+    const font = `800 ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    const c = document.createElement('canvas');
+    let g = c.getContext('2d');
+    g.font = font;
+    const gap = size * 0.12;
+    const widths = chars.map((ch) => g.measureText(ch).width);
+    const width = widths.reduce((sum, w) => sum + w, 0) + gap * Math.max(0, chars.length - 1);
+    c.width = Math.max(8, Math.ceil(width + size * 0.3));
+    c.height = Math.ceil(size * 1.25);
+    g = c.getContext('2d');
+    g.font = font;
+    g.fillStyle = '#fff';
+    g.textBaseline = 'middle';
+    let x = size * 0.15;
+    chars.forEach((ch, i) => {
+      g.fillText(ch, x, c.height / 2 + size * 0.04);
+      x += widths[i] + gap;
+    });
+    const texture = new THREE.CanvasTexture(c);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    label.mesh.material.map?.dispose();
+    label.mesh.material.map = texture;
+    label.mesh.material.needsUpdate = true;
+    label.aspect = c.width / c.height;
+    return true;
+  }
+
+  function dropLabel(label) {
+    label.mesh.material.map?.dispose();
+    label.mesh.material.dispose();
+  }
+
+  // Which way is up and right on screen, along the plan's axes.
+  function screenAxes() {
+    const phi = turn * Math.PI / 2;
+    return { phi, up: { x: -Math.sin(phi), z: -Math.cos(phi) }, right: { x: Math.cos(phi), z: -Math.sin(phi) } };
+  }
+
+  // Lay a name flat with its top-left corner `pad` in from the top-left
+  // corner of rect, at most maxH tall and never longer than rect.
+  function layLabel(label, rect, y, maxH, pad, at = null) {
+    const { phi, up, right } = screenAxes();
+    const sideways = Math.abs(up.x) > 0.5;
+    const along = sideways ? rect.d : rect.w;
+    const across = sideways ? rect.w : rect.d;
+    const h = Math.max(0.5, Math.min(maxH, across * 0.32, (along - 2 * pad) / label.aspect));
+    const len = h * label.aspect;
+    let center = at;
+    if (!center) {
+      const cx = up.x - right.x > 0 ? rect.x + rect.w : rect.x;
+      const cz = up.z - right.z > 0 ? rect.z + rect.d : rect.z;
+      center = {
+        x: cx - up.x * (pad + h / 2) + right.x * (pad + len / 2),
+        z: cz - up.z * (pad + h / 2) + right.z * (pad + len / 2),
+      };
+    }
+    label.mesh.position.set(center.x, y, center.z);
+    label.mesh.rotation.y = phi;
+    label.mesh.scale.set(len, 1, h);
+    Object.assign(label, { h, len, center, up, right });
+    return label;
+  }
+
+  // The building's name is painted outside, on the grass or the parking lot,
+  // in the lot's top-left corner on screen, as large as fits without
+  // touching the building.
+  function layBuildingLabel(label, parking) {
+    const { up, right } = screenAxes();
+    const sideways = Math.abs(up.x) > 0.5;
+    const b = buildingRect(model.building);
+    const keep = parking ? KERB_W + 1 : 1.5;
+    const lot = { x: 0, z: 0, w: PLOT.w, d: PLOT.d };
+    const pad = parking ? 1.6 : 1.2;
+    const y = parking ? 0.08 : 0.03;
+    label.mesh.material.color.set(0xffffff);
+    label.mesh.material.opacity = parking ? 0.9 : 0.82;
+    for (let h = 6; h >= 1.4; h -= 0.4) {
+      layLabel(label, lot, y, h, pad);
+      const half = sideways ? { x: label.h / 2, z: label.len / 2 } : { x: label.len / 2, z: label.h / 2 };
+      const c = label.center;
+      const clear = c.x + half.x <= b.x - keep || b.x + b.w + keep <= c.x - half.x
+        || c.z + half.z <= b.z - keep || b.z + b.d + keep <= c.z - half.z;
+      if (clear) return label;
+    }
+    return label;
+  }
+
+  // The painted name's outline on the plan, for keeping parking bays off it.
+  function labelBox(label, pad = 0) {
+    if (!label.center) return null;
+    const sideways = Math.abs(label.up.x) > 0.5;
+    const hx = (sideways ? label.h : label.len) / 2 + pad;
+    const hz = (sideways ? label.len : label.h) / 2 + pad;
+    return { x0: label.center.x - hx, x1: label.center.x + hx, z0: label.center.z - hz, z1: label.center.z + hz };
+  }
+
+  function layoutNames() {
+    if (!model.building) return;
+    const parking = model.building.ground === 'parking';
+    layBuildingLabel(buildingLabel, parking);
+    if (parking) layoutParking(buildingRect(model.building));
+    for (const room of model.rooms) {
+      const part = roomParts.get(room.id);
+      if (part) layLabel(part.label, roomRect(model.building, room), ROOM_FLOOR + 0.01, 4.2, ROOM_WALL + 0.9);
+    }
+    for (const tag of tags.values()) tag.stale = true;
+  }
+
   // ---------- rooms ----------
   function makeRoom(id) {
     const map = wood.clone();
@@ -349,14 +611,16 @@ function start() {
     const floor = solid(geo.flat, lambert(FLOOR_TINTS[hash % FLOOR_TINTS.length], { map }), { cast: false });
     const walls = [0, 1, 2, 3].map(() => solid(geo.box, mat.roomWall));
     for (const mesh of [floor, ...walls]) mesh.userData = { kind: 'room', id };
-    buildingGroup.add(floor, ...walls);
-    return { floor, walls, map };
+    const label = makeLabel({ kind: 'room', id, name: true }, 0x334155, 0.8);
+    buildingGroup.add(floor, ...walls, label.mesh);
+    return { floor, walls, map, label };
   }
 
   function dropRoom(part) {
-    buildingGroup.remove(part.floor, ...part.walls);
+    buildingGroup.remove(part.floor, ...part.walls, part.label.mesh);
     part.floor.material.dispose();
     part.map.dispose();
+    dropLabel(part.label);
   }
 
   // ---------- cameras ----------
@@ -387,11 +651,48 @@ function start() {
     const ring = new THREE.Mesh(geo.ring, mat.ring);
     ring.position.y = 0.06;
     ring.visible = false;
-    group.add(foot, pole, head, ring);
+    // On a wall the pole goes and an arm holds the camera out from the wall.
+    const arm = solid(geo.box, mat.pole);
+    const plate = solid(geo.box, mat.camDark);
+    group.add(foot, pole, head, ring, arm, plate);
     const wedge = new THREE.Mesh(new THREE.BufferGeometry(), mat.view);
     wedge.frustumCulled = false;
     world.add(group, wedge);
-    return { group, head, hood, light, ring, wedge, point: null, floorY: 0 };
+    return {
+      group, head, hood, light, ring, wedge, foot, pole, arm, plate,
+      point: null, floorY: 0, headAt: null, headY: 0,
+    };
+  }
+
+  // A camera on a wall hangs on an arm just below the top of the wall; one
+  // away from the walls stands on its pole.
+  function mountCamera(part, cam, room) {
+    const side = wallSide(model, cam);
+    const onWall = Boolean(side);
+    part.foot.visible = !onWall;
+    part.pole.visible = !onWall;
+    part.arm.visible = onWall;
+    part.plate.visible = onWall;
+    if (!onWall) {
+      part.head.position.set(0, POLE, 0);
+      part.headAt = part.point;
+      part.headY = part.floorY + POLE;
+      return;
+    }
+    // How far the camera's spot is from the face of its wall.
+    const reach = room ? CAM_PAD - ROOM_WALL : CAM_R_OUT;
+    const back = Math.max(0, reach - ARM);
+    const mount = (room ? ROOM_MOUNT : OUTSIDE_MOUNT) - part.floorY;
+    const turnTo = Math.atan2(side.x, side.z);
+    part.head.position.set(-side.x * back, mount, -side.z * back);
+    part.arm.position.set(-side.x * (back + ARM / 2), mount, -side.z * (back + ARM / 2));
+    part.arm.scale.set(0.3, 0.3, ARM);
+    part.arm.rotation.y = turnTo;
+    part.plate.position.set(-side.x * (back + ARM), mount, -side.z * (back + ARM));
+    part.plate.scale.set(1.3, 1.6, 0.2);
+    part.plate.rotation.y = turnTo;
+    part.headAt = { x: part.point.x - side.x * back, z: part.point.z - side.z * back };
+    part.headY = part.floorY + mount;
   }
 
   function dropCamera(part) {
@@ -544,11 +845,21 @@ function start() {
       const room = hostRoom(id);
       if (room) host.deleteRoom(room);
     });
+    // The room's buttons sit in its bottom-left corner on screen, clear of
+    // the name painted in the top-left one. (The name button itself is only
+    // seen when the keyboard reaches it, style.css.)
     addTag(`room:${id}`, el, {
       order: 2,
+      align: 'above-left',
       anchor: () => {
-        const rect = roomRect(model.building, roomOf(id));
-        return [rect.x + rect.w / 2, ROOM_FLOOR, rect.z + rect.d / 2];
+        const room = roomOf(id);
+        if (!room) return null;
+        const rect = roomRect(model.building, room);
+        const { up, right } = screenAxes();
+        const pad = ROOM_WALL + 1;
+        const x = (-up.x - right.x > 0 ? rect.x + rect.w : rect.x) + (up.x + right.x) * pad;
+        const z = (-up.z - right.z > 0 ? rect.z + rect.d : rect.z) + (up.z + right.z) * pad;
+        return [x, ROOM_FLOOR, z];
       },
     });
 
@@ -585,15 +896,12 @@ function start() {
     el.addEventListener('click', (e) => {
       if (!e.target.closest('button')) host.selectCamera(id);
     });
-    el.querySelector('.plan-camera-position').addEventListener('click', () => stepCamera(id));
     el.querySelector('.plan-camera-rotate').addEventListener('click', () => turnCamera(id));
     el.addEventListener('keydown', (e) => {
       if (e.target.closest('button')) return;
-      const key = e.key.toLowerCase();
       if (e.key === 'Enter' || e.key === ' ') host.selectCamera(id);
-      else if (key === 'r') turnCamera(id);
-      else if (key === 'p') stepCamera(id);
-      else return;
+      else if (e.key.toLowerCase() === 'r') turnCamera(id);
+      else if (!nudgeCamera(id, e)) return;
       e.preventDefault();
     });
     addTag(`camera:${id}`, el, {
@@ -602,7 +910,7 @@ function start() {
       camera: id,
       anchor: () => {
         const part = cameraParts.get(id);
-        return part?.point ? [part.point.x, part.floorY + POLE + 1.3 * CAM_SIZE, part.point.z] : null;
+        return part?.headAt ? [part.headAt.x, part.headY + 1.3 * CAM_SIZE, part.headAt.z] : null;
       },
     });
   }
@@ -617,36 +925,36 @@ function start() {
     refresh(true);
   }
 
-  // The left button steps a camera through its twelve wall positions, skipping
-  // any that another camera is standing on.
-  async function stepCamera(id) {
-    if (!editing) return;
+  // Arrow keys on a camera (while editing) move it the way it looks on
+  // screen; it goes onto a wall it comes close to, like a dragged one.
+  function nudgeCamera(id, e) {
+    if (!editing) return false;
+    const step = keyStep(e);
     const cam = cameraOf(id);
-    if (!cam) return;
-    const spots = spotsFor(model, cam);
-    const current = nearestSpot(spots, cam);
-    for (let step = 1; step <= spots.length; step += 1) {
-      const spot = spots[(current + step) % spots.length];
-      const next = cloneModel();
-      Object.assign(next.cameras.find((c) => c.id === id), spot);
-      if ([...planProblems(next).keys()].some((problem) => problem.includes(id))) continue;
-      model = next;
-      layoutScene();
-      await host.saveMarker(id, { ...spot, rotation: cam.rotation });
-      refresh(true);
-      return;
+    const part = cameraParts.get(id);
+    if (!step || !cam || !part?.point) return false;
+    // Off a wall it takes one long step, or the wall would pull it back.
+    const side = wallSide(model, cam);
+    const leaving = side && step.dx * side.x + step.dy * side.z > 0;
+    const size = leaving ? (SNAP + 0.3) / Math.hypot(step.dx, step.dy) : 1;
+    const point = { x: part.point.x + step.dx * size, z: part.point.z + step.dy * size };
+    const marker = leaving ? markerAt(model, cam, point) : snapToWall(model, cam, point);
+    if (marker && tryChange((next) => Object.assign(next.cameras.find((c) => c.id === id), marker))) {
+      const now = cameraOf(id);
+      host.saveMarker(id, { x: now.x, y: now.y, rotation: now.rotation });
     }
+    return true;
   }
 
   // Building title, building corner handle and the "no rooms yet" note are
   // already in the page.
+  // The building's name is painted; this button over it is for the keyboard
+  // (Enter renames, arrow keys move the building) and is seen only when it has
+  // the focus, so it does not push other names away.
   addTag('building-name', buildingNameEl, {
     order: 1,
-    align: 'above',
-    anchor: () => {
-      const rect = buildingRect(model.building);
-      return [rect.x + rect.w / 2, H_OUT + 2.4, rect.z];
-    },
+    ghost: true,
+    anchor: () => (buildingLabel.center ? [buildingLabel.center.x, SLAB, buildingLabel.center.z] : null),
   });
   // The corner handles are pushed apart a little (shift, in screen pixels) so
   // a room in the building's corner does not put its handle on the building's.
@@ -662,6 +970,7 @@ function start() {
   addTag('empty', emptyEl, {
     order: 6,
     fixed: true,
+    align: 'below',
     anchor: () => {
       const rect = buildingRect(model.building);
       return [rect.x + rect.w / 2, SLAB, rect.z + rect.d / 2];
@@ -719,7 +1028,8 @@ function start() {
         }
         const tag = tags.get(`room:${room.id}`);
         const name = tag.el.querySelector('.plan-room-name');
-        if (setText(name, room.name)) tag.stale = true;
+        setText(name, room.name);
+        setLabelText(roomParts.get(room.id).label, room.name);
         name.title = editing ? `Rename ${room.name}` : room.name;
         name.tabIndex = editing ? 0 : -1;
         const add = tag.el.querySelector('.plan-add-cam');
@@ -744,13 +1054,16 @@ function start() {
       }
       setCrowded();
       if (setText(buildingNameEl, model.building.name)) tags.get('building-name').stale = true;
+      setLabelText(buildingLabel, model.building.name);
       buildingNameEl.title = editing ? `Rename ${model.building.name}` : model.building.name;
     }
     buildingNameEl.tabIndex = editing ? 0 : -1;
     for (const key of ['building-name', 'building-resize']) tags.get(key).gone = !has;
+    groundButton.disabled = !has;
+    showGround();
     tags.get('empty').gone = !has || model.rooms.length > 0;
-    pickables = [slab, ...outerWalls];
-    for (const part of roomParts.values()) pickables.push(part.floor, ...part.walls);
+    pickables = [slab, ...outerWalls, ...coping, buildingLabel.mesh];
+    for (const part of roomParts.values()) pickables.push(part.floor, ...part.walls, part.label.mesh);
     layoutScene();
   }
 
@@ -769,6 +1082,11 @@ function start() {
       place(slab, rect.x + rect.w / 2, SLAB / 2, rect.z + rect.d / 2, rect.w, SLAB, rect.d);
       slabTexture.repeat.set(rect.w / 9, rect.d / 9);
       layoutBox(outerWalls, rect, H_OUT, WALL, 0);
+      layoutBox(coping, { x: rect.x - 0.15, z: rect.z - 0.15, w: rect.w + 0.3, d: rect.d + 0.3 }, 0.3, WALL + 0.3, H_OUT);
+      const parking = model.building.ground === 'parking';
+      parkingGroup.visible = parking; // its bays are laid out with the names
+      lawn.visible = !parking;
+      greenery.visible = !parking;
       for (const room of model.rooms) {
         const part = roomParts.get(room.id);
         if (!part) continue;
@@ -785,8 +1103,9 @@ function start() {
         if (!part || !point) continue;
         const room = cam.roomId ? roomOf(cam.roomId) : null;
         part.point = point;
-        part.floorY = room ? ROOM_FLOOR : 0.01;
+        part.floorY = room ? ROOM_FLOOR : (model.building.ground === 'parking' ? KERB + 0.02 : 0.01);
         part.group.position.set(point.x, part.floorY, point.z);
+        mountCamera(part, cam, room);
         part.head.rotation.y = Math.PI - rad(cam.rotation);
         const chosen = cam.id === selectedId;
         part.ring.visible = chosen;
@@ -800,6 +1119,7 @@ function start() {
         }
         layoutFan(part, cam, bounds);
       }
+      layoutNames();
     }
     renderer.shadowMap.needsUpdate = true;
     invalidate();
@@ -891,10 +1211,15 @@ function start() {
     view.target.z = clamp(view.target.z, -PLOT.d / 2, PLOT.d / 2);
     const distance = fitDistance() * view.zoom;
     aim(distance, view.target);
+    const quarter = Math.round(view.az / (Math.PI / 2));
+    if (quarter !== turn) {
+      turn = quarter;
+      layoutNames();
+    }
     const flatView = view.polar < 0.12;
     if (modeButton.dataset.mode !== String(flatView)) {
       modeButton.dataset.mode = String(flatView);
-      modeButton.textContent = flatView ? '3D view' : 'Top view';
+      modeButton.textContent = flatView ? '3D' : '2D';
       modeButton.title = flatView ? 'Look at the building from the side again' : 'Look straight down at the building';
     }
     invalidate();
@@ -957,7 +1282,6 @@ function start() {
 
   // Put every name and button over its place in the model. Names never sit on
   // top of each other or of a handle: one that would is nudged up or down.
-  const ARROWS = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
   let fixedRects = [];
   const NUDGES = [[0, 0], [0, -1], [0, 1], [0, -2], [0, 2], [1, 0], [-1, 0], [1, -1], [-1, -1], [1, 1], [-1, 1],
     [0, -3], [0, 3], [2, 0], [-2, 0], [2, -1], [-2, -1]];
@@ -972,10 +1296,25 @@ function start() {
     // Names keep clear of each other, of the handles and of the cameras
     // themselves (a name may sit right above its own camera).
     const taken = [...fixedRects];
+    // The names painted on the floors stay readable: nothing floats over them.
+    for (const label of [buildingLabel, ...[...roomParts.values()].map((part) => part.label)]) {
+      if (!label.center || !model.building) continue;
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => toScreen(
+        label.center.x + label.right.x * a * label.len / 2 + label.up.x * b * label.h / 2,
+        label.mesh.position.y,
+        label.center.z + label.right.z * a * label.len / 2 + label.up.z * b * label.h / 2,
+      ));
+      if (!corners.every((c) => c.shown)) continue;
+      const xs = corners.map((c) => c.x);
+      const ys = corners.map((c) => c.y);
+      const left = Math.min(...xs);
+      const high = Math.min(...ys);
+      taken.push({ x: left, y: high, w: Math.max(...xs) - left, h: Math.max(...ys) - high });
+    }
     for (const [id, part] of cameraParts) {
       if (!part.point) continue;
-      const foot = toScreen(part.point.x, part.floorY, part.point.z);
-      const top = toScreen(part.point.x, part.floorY + POLE + CAM_SIZE, part.point.z);
+      const foot = toScreen(part.headAt.x, part.floorY, part.headAt.z);
+      const top = toScreen(part.headAt.x, part.headY + CAM_SIZE, part.headAt.z);
       if (!foot.shown || !top.shown) continue;
       const reach = Math.max(8, Math.hypot(top.x - foot.x, top.y - foot.y) * 0.3);
       const left = Math.min(foot.x, top.x) - reach;
@@ -1000,8 +1339,14 @@ function start() {
         if (tag.camera) drawLeader(tag, null, 0, 0);
         continue;
       }
-      let x = spot.x - tag.w / 2 + (tag.shift || 0);
-      let y = (tag.align === 'above' ? spot.y - tag.h - 4 : spot.y - tag.h / 2) + (tag.shift || 0);
+      let x = (tag.align === 'above-left' ? spot.x : spot.x - tag.w / 2) + (tag.shift || 0);
+      let y = ({ above: spot.y - tag.h - 4, below: spot.y + 6, 'above-left': spot.y - tag.h }[tag.align]
+        ?? spot.y - tag.h / 2) + (tag.shift || 0);
+      if (tag.ghost) {
+        tag.el.classList.remove('off');
+        tag.el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+        continue;
+      }
       if (!tag.fixed) {
         // Names stay whole: never cut off by the edge of the board.
         const inX = (value) => clamp(value, 3, Math.max(3, width - tag.w - 3));
@@ -1031,25 +1376,7 @@ function start() {
       tag.el.classList.remove('off');
       tag.el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
       if (tag.camera) drawLeader(tag, spot, x, y);
-      if (tag.camera && editing) pointArrow(tag);
     }
-  }
-
-  // The step button's arrow points where the camera will go next, as seen on
-  // screen right now.
-  function pointArrow(tag) {
-    const cam = cameraOf(tag.camera);
-    const part = cameraParts.get(tag.camera);
-    if (!cam || !part?.point) return;
-    const spots = spotsFor(model, cam);
-    const next = spots[(nearestSpot(spots, cam) + 1) % spots.length];
-    const there = next && cameraPoint(model, { ...cam, ...next });
-    if (!there) return;
-    const a = toScreen(part.point.x, part.floorY, part.point.z);
-    const b = toScreen(there.x, part.floorY, there.z);
-    const turn = Math.round(Math.atan2(b.y - a.y, b.x - a.x) / (Math.PI / 4));
-    const button = tag.el.querySelector('.plan-camera-position');
-    setText(button, ARROWS[(turn + 8) % 8]);
   }
 
   // ---------- mouse and touch ----------
@@ -1075,10 +1402,21 @@ function start() {
     return Math.abs(x) > 2000 || Math.abs(z) > 2000 ? null : { x, z };
   }
 
+  // What is under the pointer. A point of a room's floor near its painted
+  // name counts as the name, so the name is easy to hit with a finger.
   function partUnder(clientX, clientY) {
     setRay(clientX, clientY);
     scene.updateMatrixWorld();
-    return raycaster.intersectObjects(pickables, false)[0]?.object.userData || null;
+    const first = raycaster.intersectObjects(pickables, false)[0];
+    if (!first) return null;
+    const found = first.object.userData;
+    if (found.kind === 'room' && !found.name) {
+      const box = labelBox(roomParts.get(found.id)?.label || {}, 1.2);
+      const x = first.point.x - world.position.x;
+      const z = first.point.z - world.position.z;
+      if (box && x >= box.x0 && x <= box.x1 && z >= box.z0 && z <= box.z1) return { ...found, name: true };
+    }
+    return found;
   }
 
   // Cameras are small, so they are found by how close the pointer is to the
@@ -1090,9 +1428,9 @@ function start() {
     let best = null;
     let bestDistance = pointerType === 'mouse' ? 14 : 24;
     for (const [id, part] of cameraParts) {
-      if (!part.point) continue;
-      const foot = toScreen(part.point.x, part.floorY, part.point.z);
-      const top = toScreen(part.point.x, part.floorY + POLE + 0.3, part.point.z);
+      if (!part.headAt) continue;
+      const foot = toScreen(part.headAt.x, part.floorY, part.headAt.z);
+      const top = toScreen(part.headAt.x, part.headY + 0.3, part.headAt.z);
       if (!foot.shown || !top.shown) continue;
       const dx = top.x - foot.x;
       const dy = top.y - foot.y;
@@ -1163,23 +1501,33 @@ function start() {
       gesture = {
         type: 'camera', id: cam, ...start, edits: false, moved: false,
         offset: grab ? { x: part.point.x - grab.x, z: part.point.z - grab.z } : { x: 0, z: 0 },
+        rotation: cameraOf(cam)?.rotation,
       };
       return;
     }
     const turning = e.button === 0 && !e.shiftKey;
     const under = editing && turning && model.building ? partUnder(e.clientX, e.clientY) : null;
+    if (under?.kind === 'building' && under.name) {
+      // The building's name is out on the lot: a click renames, a drag turns.
+      gesture = { type: 'turn', ...start, az: view.az, polar: view.polar, onName: true, renames: 'building' };
+      canvas.classList.add('dragging');
+      return;
+    }
     if (under) {
       const grab = planPoint(e.clientX, e.clientY);
       if (!grab) return;
       if (under.kind === 'room') {
         const limits = roomLimits(model.building);
         gesture = {
-          type: 'room', id: under.id, ...start, grab, edits: true, moved: false,
+          type: 'room', id: under.id, ...start, grab, edits: true, moved: false, onName: under.name,
           from: constrainRoom(roomOf(under.id), limits),
         };
         setHotRoom(under.id);
       } else {
-        gesture = { type: 'building', ...start, grab, edits: true, moved: false, from: constrainBuilding(model.building) };
+        gesture = {
+          type: 'building', ...start, grab, edits: true, moved: false, onName: under.name,
+          from: constrainBuilding(model.building),
+        };
       }
       canvas.classList.add('dragging');
       return;
@@ -1234,7 +1582,10 @@ function start() {
       const now = planPoint(e.clientX, e.clientY, part.floorY);
       const cam = cameraOf(gesture.id);
       if (!now || !cam) return;
-      const marker = markerAt(model, cam, { x: now.x + gesture.offset.x, z: now.z + gesture.offset.z });
+      // Close to a wall it goes onto the wall, facing away from it; dragged
+      // off again it gets back the way it was facing before.
+      const marker = snapToWall(model, cam, { x: now.x + gesture.offset.x, z: now.z + gesture.offset.z });
+      if (marker && marker.rotation === undefined) marker.rotation = gesture.rotation;
       // Only a position that was accepted is kept, so a refused one can never
       // be the one that gets saved when the pointer is released.
       if (marker && tryChange((next) => Object.assign(next.cameras.find((c) => c.id === gesture.id), marker))) {
@@ -1272,9 +1623,19 @@ function start() {
     }
     if (e.pointerId !== gesture.pointer) return;
     const tapped = commit && gesture.type === 'camera' && !gesture.edits;
+    // A click on a painted name (while editing) renames that room or building.
+    const travel = Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y);
+    const renaming = commit && gesture.onName && !gesture.resize && travel < 6 ? (gesture.renames || gesture.type) : null;
     const id = gesture.id;
-    finishGesture(commit);
+    finishGesture(commit && !renaming);
     if (tapped) host.selectCamera(id);
+    if (renaming === 'room') {
+      const room = hostRoom(id);
+      if (room) host.rename('room', room);
+    } else if (renaming === 'building') {
+      const building = host.building();
+      if (building) host.rename('building', building);
+    }
   }
   canvas.addEventListener('pointerup', (e) => release(e, true));
   canvas.addEventListener('pointercancel', (e) => release(e, false));
@@ -1291,7 +1652,7 @@ function start() {
       if (gesture) return;
       const cam = cameraUnder(at.x, at.y, 'mouse');
       const under = !cam && editing && model.building ? partUnder(at.x, at.y) : null;
-      canvas.dataset.over = cam ? 'camera' : (under ? 'part' : '');
+      canvas.dataset.over = cam ? 'camera' : (under?.name ? 'name' : (under ? 'part' : ''));
       for (const [id] of cameraParts) tags.get(`camera:${id}`)?.el.classList.toggle('hover', id === cam);
       setHotRoom(under?.kind === 'room' ? under.id : '');
     });
@@ -1374,6 +1735,25 @@ function start() {
     view.touched = true;
     moveView({ zoom: clamp(view.zoom / 0.75, 0.25, 1.3) }, 250);
   });
+  // Grass or a parking lot around the building. It only changes how the
+  // outside looks, so it works while the layout is locked too.
+  groundButton.addEventListener('click', async () => {
+    if (!model.building) return;
+    const ground = model.building.ground === 'parking' ? 'grass' : 'parking';
+    model.building.ground = ground;
+    showGround();
+    layoutScene();
+    await host.saveGround(ground);
+    refresh(true);
+  });
+  function showGround() {
+    const ground = model.building?.ground || 'grass';
+    if (groundButton.dataset.ground === ground) return;
+    groundButton.dataset.ground = ground;
+    const label = ground === 'parking' ? 'Make the outside grass again' : 'Make the outside a parking lot';
+    groundButton.title = label;
+    groundButton.setAttribute('aria-label', label);
+  }
   document.getElementById('plan3d-reset').addEventListener('click', () => {
     view.touched = false;
     moveView({ az: homeAz(), polar: homePolar(), zoom: 1, x: 0, z: 0 });
@@ -1398,14 +1778,16 @@ function start() {
     board.classList.toggle('compact', w < 520);
     setCrowded();
     const frame = board.getBoundingClientRect();
-    fixedRects = [...board.querySelectorAll('.plan3d-hud, .plan-outside-add')].map((el) => {
+    fixedRects = [...board.querySelectorAll('.plan3d-bar, .plan3d-hud')].map((el) => {
       const box = el.getBoundingClientRect();
       return { x: box.left - frame.left, y: box.top - frame.top, w: box.width, h: box.height };
     }).filter((box) => box.w && box.h);
     for (const tag of tags.values()) tag.stale = true;
     applyView();
   }
-  new ResizeObserver(resize).observe(board);
+  const watcher = new ResizeObserver(resize);
+  watcher.observe(board);
+  watcher.observe(toolbar);
   canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
   canvas.addEventListener('webglcontextrestored', () => {
     renderer.shadowMap.needsUpdate = true;

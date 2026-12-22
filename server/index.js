@@ -25,7 +25,7 @@ import {
   setObjectArchived, listObjectEvents, getObjectDetails,
   listSightings, listAlerts, getAlert, ackAlerts, cleanupSnapshots,
   consolidateAlerts, pruneOldAlerts, closeDatabase, ownsSnapshot,
-  listBuildings, createBuilding, createRoom, updateRoomLayout, updateBuildingLayout,
+  listBuildings, createBuilding, createRoom, updateRoomLayout, updateBuildingLayout, setBuildingGround,
   renameBuilding, renameRoom, deleteRoom, resolveCameraPlacement, setCameraPlacement,
   deleteCameraPlacement, getCameraPlacements, updateCameraMarker,
   ensureCameraPlacements, deleteOwnerData,
@@ -153,6 +153,16 @@ app.put('/api/buildings/:id/layout', (req, res) => {
     const layout = updateBuildingLayout(req.params.id, req.user.id, req.body || {});
     if (!layout) return res.status(404).json({ error: 'Building not found' });
     res.json(layout);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/buildings/:id/ground', (req, res) => {
+  try {
+    const building = setBuildingGround(req.params.id, req.user.id, req.body?.ground);
+    if (!building) return res.status(404).json({ error: 'Building not found' });
+    res.json(building);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

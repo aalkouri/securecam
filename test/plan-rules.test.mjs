@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CAM_R, PLOT, cameraPoint, changeFits, constrainBuilding, constrainRoom, markerAt,
-  nearestSpot, outsideSpots, planProblems, roomLimits, roomRect, roomSpots,
+  buildingRect, nearestSpot, outsideSpots, planProblems, roomLimits, roomRect, roomSpots, snapToWall, wallSide,
 } from '../public/plan-rules.js';
 
 const plan = (extra = {}) => ({
@@ -112,4 +112,37 @@ test('sizes are kept within the limits the server also enforces', () => {
   const room = constrainRoom({ x: 99, y: -4, w: 1, h: 300 }, limits);
   assert.ok(room.x + room.w <= 100 && room.y === 0 && room.y + room.h <= 100);
   assert.ok(room.w >= limits.minW && room.h >= limits.minH);
+});
+
+test('a camera dragged near a room wall goes onto it and looks into the room', () => {
+  const model = plan({ cameras: [{ id: 'c', roomId: 'a', x: 50, y: 50, rotation: 90 }] });
+  const rect = roomRect(model.building, model.rooms[0]);
+  const near = snapToWall(model, model.cameras[0], { x: rect.x + rect.w / 2, z: rect.z + 4 });
+  assert.equal(near.rotation, 180, 'on the north wall it looks south');
+  const camera = { ...model.cameras[0], ...near };
+  assert.deepEqual(wallSide({ ...model, cameras: [camera] }, camera), { x: 0, z: 1 });
+  const corner = snapToWall(model, model.cameras[0], { x: rect.x + 1, z: rect.z + rect.d - 1 });
+  assert.equal(corner.rotation, 45, 'in the south-west corner it looks north-east');
+  const free = snapToWall(model, model.cameras[0], { x: rect.x + rect.w / 2, z: rect.z + rect.d / 2 });
+  assert.equal(free.rotation, undefined, 'away from the walls nothing is snapped');
+  assert.equal(wallSide(model, { ...model.cameras[0], ...free }), null);
+});
+
+test('an outside camera snaps onto the outside of the building wall without overlapping it', () => {
+  const model = plan({ cameras: [{ id: 'o', roomId: null, x: 5, y: 5, rotation: 0 }] });
+  const b = buildingRect(model.building);
+  for (const [point, rotation] of [
+    [{ x: b.x + b.w / 2, z: b.z + b.d + 3 }, 180], // just south: looks south
+    [{ x: b.x + b.w / 2, z: b.z + 2 }, 0],         // dragged onto the north wall: out to the north
+    [{ x: b.x - 1, z: b.z + b.d / 2 }, 270],       // west
+    [{ x: b.x + b.w + 3, z: b.z - 3 }, 45],        // off the north-east corner
+  ]) {
+    const marker = snapToWall(model, model.cameras[0], point);
+    assert.equal(marker.rotation, rotation);
+    const placed = { ...model, cameras: [{ ...model.cameras[0], ...marker }] };
+    assert.equal(planProblems(placed).size, 0, 'on the wall, not on the building');
+    assert.ok(wallSide(placed, placed.cameras[0]), 'and it counts as on the wall');
+  }
+  const free = snapToWall(model, model.cameras[0], { x: 20, z: 6 });
+  assert.equal(free.rotation, undefined);
 });

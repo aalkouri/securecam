@@ -87,6 +87,95 @@ export function markerAt(model, camera, point) {
   };
 }
 
+// ---------- cameras on walls ----------
+
+export const SNAP = 3;        // a camera dragged this close to a wall goes onto it
+const ON_WALL = 0.15;         // and counts as on the wall while this close
+const OUTSIDE_GAP = CAM_R + 0.05; // an outside camera's centre, off the building's wall
+
+// Which way a camera on a wall looks by default: straight away from the wall
+// (or out of the corner), in the plan's 45° steps (0 = north).
+function facing(nx, nz) {
+  const degrees = Math.round(Math.atan2(nx, -nz) * 180 / Math.PI / 45) * 45;
+  return ((degrees % 360) + 360) % 360;
+}
+
+// Where a dragged camera ends up: on the nearest wall when it is close enough
+// to one (a room's wall from inside, the building's outer wall from outside),
+// otherwise where it was put. `rotation` is set only when it went onto a wall.
+// A camera dragged over the building from outside goes onto the nearest wall.
+export function snapToWall(model, camera, point) {
+  const area = cameraArea(model, camera);
+  if (!area) return null;
+  let x = clamp(point.x, area.minX, area.maxX);
+  let z = clamp(point.z, area.minZ, area.maxZ);
+  let nx = 0;
+  let nz = 0;
+  if (camera.roomId) {
+    if (x - area.minX < SNAP) { x = area.minX; nx = 1; } else if (area.maxX - x < SNAP) { x = area.maxX; nx = -1; }
+    if (z - area.minZ < SNAP) { z = area.minZ; nz = 1; } else if (area.maxZ - z < SNAP) { z = area.maxZ; nz = -1; }
+  } else if (model.building) {
+    const b = buildingRect(model.building);
+    const dx = x < b.x ? x - b.x : (x > b.x + b.w ? x - (b.x + b.w) : 0);
+    const dz = z < b.z ? z - b.z : (z > b.z + b.d ? z - (b.z + b.d) : 0);
+    if (!dx && !dz) {
+      // Over the building: out through the nearest wall.
+      const sides = [[x - b.x, -1, 0], [b.x + b.w - x, 1, 0], [z - b.z, 0, -1], [b.z + b.d - z, 0, 1]];
+      [, nx, nz] = sides.sort((p, q) => p[0] - q[0])[0];
+    } else if (Math.hypot(dx, dz) < OUTSIDE_GAP + SNAP) {
+      if (dx && dz && Math.min(Math.abs(dx), Math.abs(dz)) > OUTSIDE_GAP * 0.4) {
+        // Off a corner: on the corner, looking out of it.
+        nx = Math.sign(dx);
+        nz = Math.sign(dz);
+      } else if (Math.abs(dx) >= Math.abs(dz)) {
+        nx = Math.sign(dx);
+      } else {
+        nz = Math.sign(dz);
+      }
+    }
+    if (nx && nz) {
+      const away = OUTSIDE_GAP / Math.SQRT2;
+      x = (nx > 0 ? b.x + b.w : b.x) + nx * away;
+      z = (nz > 0 ? b.z + b.d : b.z) + nz * away;
+    } else if (nx) {
+      x = (nx > 0 ? b.x + b.w : b.x) + nx * OUTSIDE_GAP;
+      z = clamp(z, b.z, b.z + b.d);
+    } else if (nz) {
+      z = (nz > 0 ? b.z + b.d : b.z) + nz * OUTSIDE_GAP;
+      x = clamp(x, b.x, b.x + b.w);
+    }
+  }
+  const marker = markerAt(model, camera, { x, z });
+  if (!nx && !nz) return marker;
+  return { ...marker, rotation: facing(nx, nz) };
+}
+
+// The wall a camera is on, as the direction it points away from that wall
+// ({ x, z }, length 1), or null for a camera standing free on a pole.
+export function wallSide(model, camera) {
+  const point = cameraPoint(model, camera);
+  if (!point) return null;
+  let nx = 0;
+  let nz = 0;
+  if (camera.roomId) {
+    const area = cameraArea(model, camera);
+    if (point.x - area.minX <= ON_WALL) nx += 1;
+    if (area.maxX - point.x <= ON_WALL) nx -= 1;
+    if (point.z - area.minZ <= ON_WALL) nz += 1;
+    if (area.maxZ - point.z <= ON_WALL) nz -= 1;
+  } else if (model.building) {
+    const b = buildingRect(model.building);
+    const dx = point.x < b.x ? point.x - b.x : (point.x > b.x + b.w ? point.x - (b.x + b.w) : 0);
+    const dz = point.z < b.z ? point.z - b.z : (point.z > b.z + b.d ? point.z - (b.z + b.d) : 0);
+    const far = Math.hypot(dx, dz);
+    if (!far || far > OUTSIDE_GAP + ON_WALL) return null;
+    nx = dx / far;
+    nz = dz / far;
+  }
+  const length = Math.hypot(nx, nz);
+  return length ? { x: nx / length, z: nz / length } : null;
+}
+
 // ---------- how small and how far ----------
 
 export function roomLimits(building) {

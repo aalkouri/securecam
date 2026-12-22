@@ -1,7 +1,6 @@
 /* global Hls */
 const grid = document.getElementById('grid');
 const empty = document.getElementById('empty');
-const feedHint = document.getElementById('feed-hint');
 const tpl = document.getElementById('tile-template');
 const dialog = document.getElementById('cam-dialog');
 const camForm = document.getElementById('cam-form');
@@ -215,19 +214,13 @@ function removeTile(id) {
   tiles.delete(id);
 }
 
-function updateFeedHint() {
-  if (!feedHint) return;
-  const camera = cameras.find((c) => c.id === selectedCameraId);
-  feedHint.textContent = camera
-    ? `Showing ${camera.name}. Click ${cameras.length > 1 ? 'a small picture or ' : ''}a camera below to change the feed.`
-    : 'Click a camera below to show its feed here.';
-}
-
 // ---------- side cameras ----------
 // Every camera except the one in the main feed, as a small still picture: the
 // newest frame, or one from the last SD card clip if the camera is not live.
+// The "Add camera" box is always the last one in the column.
 const sideWrap = document.getElementById('side-cams');
 const sideList = document.getElementById('side-cams-list');
+const sideAdd = document.getElementById('add-btn');
 const sideCams = new Map(); // id -> { el, loadedAt, loading, key }
 const STILL_REFRESH_MS = 15_000;
 
@@ -286,7 +279,7 @@ function renderSideCams() {
       side = createSideCam(camera);
       sideCams.set(camera.id, side);
     }
-    if (sideList.children[i] !== side.el) sideList.insertBefore(side.el, sideList.children[i] || null);
+    if (sideList.children[i] !== side.el) sideList.insertBefore(side.el, sideList.children[i] || sideAdd);
     const key = configKey(camera);
     if (side.key !== key) { side.key = key; side.loadedAt = 0; }
     side.el.querySelector('.side-name').textContent = camera.name;
@@ -295,7 +288,8 @@ function renderSideCams() {
     side.el.setAttribute('aria-label', side.el.title);
     loadStill(camera.id, side);
   });
-  sideWrap.classList.toggle('hidden', !others.length);
+  // With no camera at all, the "No cameras yet" box has its own button.
+  sideWrap.classList.toggle('hidden', !cameras.length);
 }
 
 // Only one live tile is mounted at a time. Clicking a small picture or a
@@ -319,7 +313,6 @@ function selectCamera(id) {
   tile.el.classList.add('selected');
   clearTimeout(tile.selectTimer);
   tile.selectTimer = setTimeout(() => tile.el.classList.remove('selected'), 1600);
-  updateFeedHint();
   renderSideCams();
   renderFloorplanCameras();
   window.scrollTo(0, 0);
@@ -337,7 +330,6 @@ async function refresh() {
     return;
   }
   empty.classList.toggle('hidden', cameras.length > 0);
-  feedHint?.classList.toggle('hidden', cameras.length === 0);
   cameraCounts = new Map();
   for (const camera of cameras) {
     if (!camera.buildingId || !camera.roomId) continue;
@@ -360,7 +352,6 @@ async function refresh() {
     tile.el.querySelector('.location').textContent = cameraLocation(camera);
     renderStatus(tile);
   }
-  updateFeedHint();
   renderSideCams();
   renderFloorplanCameras();
 }
@@ -688,9 +679,10 @@ field('cam-room').addEventListener('change', updatePlacementFields);
 // (further down).
 //
 // The layout always opens locked. While locked nothing can be moved, renamed
-// or deleted: viewing a camera, "+ camera", "+ Outside Camera" and the
-// building's corner handle work. The Edit button above the board unlocks the
-// rest until it is pressed again or the page is reloaded.
+// or deleted: viewing a camera, "+ camera", "+ Outside camera", the grass /
+// parking lot switch and the building's corner handle work. The Edit button
+// (top left of the board) unlocks the rest until it is pressed again or the
+// page is reloaded.
 const planSection = document.getElementById('floorplan');
 const planBoard = document.getElementById('floorplan-board');
 const planEditButton = document.getElementById('floorplan-edit');
@@ -704,7 +696,7 @@ function setPlanEditing(on) {
   planEditing = Boolean(on);
   planSection.classList.toggle('editing', planEditing);
   planBoard.classList.toggle('editing', planEditing);
-  planEditButton.textContent = planEditing ? 'Done' : 'Edit';
+  planEditButton.querySelector('.plan3d-edit-text').textContent = planEditing ? 'Done' : 'Edit';
   planEditButton.setAttribute('aria-pressed', String(planEditing));
   planEditButton.title = planEditing ? 'Lock the layout again' : 'Move, resize, rename or delete rooms and cameras';
   document.getElementById('floorplan-hint-locked').classList.toggle('hidden', planEditing);
@@ -800,6 +792,20 @@ async function saveCameraMarker(id, marker) {
   }
 }
 
+// Grass or a parking lot around the building (only how it looks).
+async function saveBuildingGround(ground) {
+  const building = currentPlanBuilding();
+  if (!building) return;
+  building.ground = ground;
+  try {
+    await api(`/api/buildings/${encodeURIComponent(building.id)}/ground`, {
+      method: 'PUT', body: JSON.stringify({ ground }),
+    });
+  } catch {
+    await loadPlacements().catch(() => {});
+  }
+}
+
 // Everything plan3d.js reads and calls. It never touches the server itself.
 window.planHost = {
   building: currentPlanBuilding,
@@ -813,10 +819,13 @@ window.planHost = {
   saveBuilding: saveBuildingLayout,
   saveRoom: saveRoomLayout,
   saveMarker: saveCameraMarker,
+  saveGround: saveBuildingGround,
 };
 
-function openRoomDialog() {
-  if (!planEditing) return;
+// "+ Room" works while editing; the "+ Add a room" note on an empty building
+// (force) works while the layout is locked too, since it is how one starts.
+function openRoomDialog(force = false) {
+  if (!planEditing && force !== true) return;
   const building = currentPlanBuilding();
   if (!building) return;
   roomError.textContent = '';
@@ -895,7 +904,8 @@ if (headerBuildingSelect) {
     if (headerBuildingSelect.value) switchBuilding(headerBuildingSelect.value);
   });
 }
-document.getElementById('floorplan-add-room').addEventListener('click', openRoomDialog);
+document.getElementById('floorplan-add-room').addEventListener('click', () => openRoomDialog());
+document.getElementById('floorplan-empty-add').addEventListener('click', () => openRoomDialog(true));
 planOutsideAdd.addEventListener('click', () => {
   const building = currentPlanBuilding();
   if (!building) return;

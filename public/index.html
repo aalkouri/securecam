@@ -25,7 +25,6 @@
       <a class="detection-button" href="/detections.html" title="Name and review detected objects">
         Detection <span class="detection-count hidden" id="detection-count">0</span>
       </a>
-      <button class="primary" id="add-btn">+ Add camera</button>
       <select id="header-building" class="header-select" aria-label="Building"></select>
       <select id="user-menu" class="header-select" aria-label="Account menu"></select>
     </div>
@@ -50,12 +49,16 @@
       <p>Add your first camera. For Reolink cameras you only need the IP address and login.</p>
       <button class="primary" id="empty-add-btn">+ Add camera</button>
     </div>
-    <p class="feed-hint" id="feed-hint">Click a camera below to show its feed here.</p>
     <!-- The main feed (added by app.js), with the other cameras as small still
-         pictures beside it. Clicking one makes it the main feed. -->
+         pictures beside it. Clicking one makes it the main feed. The last box
+         of the column adds a camera. -->
     <div class="grid" id="grid">
       <div class="side-cams hidden" id="side-cams" role="group" aria-label="Other cameras">
-        <div class="side-cams-list" id="side-cams-list"></div>
+        <div class="side-cams-list" id="side-cams-list">
+          <button type="button" class="side-cam side-add" id="add-btn" title="Add a camera">
+            <span class="side-picture"><span class="side-add-inner"><span class="side-add-plus" aria-hidden="true">+</span>Add camera</span></span>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -66,25 +69,28 @@
          building, resizing rooms, renaming and deleting. -->
     <section class="floorplan panel" id="floorplan" aria-labelledby="floorplan-title">
       <div class="floorplan-head">
-        <div>
-          <h2 id="floorplan-title">Building layout</h2>
-          <p class="hint" id="floorplan-hint-locked">Click a camera to show its feed at the top. Drag to look
-            around; pinch or use + and − to zoom. Drag the building's corner handle to resize it; press Edit to
-            move, rename or delete.</p>
-          <p class="hint hidden" id="floorplan-hint-editing">Drag the building, a room or a camera to move it
-            and use the corner handles to resize. Click a title to rename. The arrow beside a camera steps it
-            through twelve wall positions; the ↻ beside it turns it.</p>
-        </div>
-        <div class="floorplan-controls">
-          <label for="floorplan-building">Building</label>
-          <select id="floorplan-building" aria-label="Select building"></select>
-          <button type="button" class="edit-only" id="floorplan-add-room">+ Room</button>
-        </div>
-      </div>
-      <div class="floorplan-edit-bar">
-        <button type="button" id="floorplan-edit" aria-pressed="false">Edit</button>
+        <h2 id="floorplan-title">Layout</h2>
+        <p class="hint" id="floorplan-hint-locked">Click a camera to show its feed at the top. Drag to look
+          around; pinch or use + and − to zoom. Press Edit to move, rename or delete.</p>
+        <p class="hint hidden" id="floorplan-hint-editing">Drag the building, a room or a camera to move it
+          and use the corner handles to resize. Click a name on the floor to rename it. A camera dragged
+          close to a wall goes onto it; ↻ turns it.</p>
       </div>
       <div class="floorplan-board" id="floorplan-board">
+        <!-- The layout's own controls, top left over the model. -->
+        <div class="plan3d-bar" id="plan3d-bar" role="toolbar" aria-label="Building layout">
+          <label class="plan3d-building" title="Building">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-5h6v5M9 10h.01M15 10h.01" /></svg>
+            <select id="floorplan-building" aria-label="Building"></select>
+          </label>
+          <button type="button" class="plan3d-edit" id="floorplan-edit" aria-pressed="false">
+            <svg class="when-locked" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" /></svg>
+            <svg class="when-editing" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+            <span class="plan3d-edit-text">Edit</span>
+          </button>
+          <button type="button" class="edit-only" id="floorplan-add-room">+ Room</button>
+          <button type="button" class="plan-outside-add" id="floorplan-add-outside">+ Outside camera</button>
+        </div>
         <canvas class="plan3d-canvas" id="plan3d-canvas" role="img" aria-label="3D model of the building layout"></canvas>
         <!-- Names and buttons. plan3d.js adds one set per room and camera and
              keeps each over its place in the model. -->
@@ -96,15 +102,18 @@
               <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" />
             </svg>
           </div>
-          <p class="floorplan-empty off" id="floorplan-empty">No rooms in this building yet. Add a room to start your layout.</p>
+          <p class="floorplan-empty off" id="floorplan-empty"><button type="button" class="floorplan-empty-add"
+            id="floorplan-empty-add">+ Add a room</button> to this building</p>
         </div>
-        <div class="plan3d-hud" role="group" aria-label="View">
-          <button type="button" id="plan3d-mode" title="Look straight down at the building">Top view</button>
-          <button type="button" class="square" id="plan3d-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
-          <button type="button" class="square" id="plan3d-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
-          <button type="button" class="square" id="plan3d-reset" title="Back to the starting view" aria-label="Reset view">⟲</button>
+        <!-- The view, down the right side, and below it what the outside is. -->
+        <div class="plan3d-hud" id="plan3d-hud" role="group" aria-label="View">
+          <button type="button" id="plan3d-mode" title="Look straight down at the building">2D</button>
+          <button type="button" id="plan3d-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+          <button type="button" id="plan3d-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+          <button type="button" id="plan3d-reset" title="Back to the starting view" aria-label="Reset view">⟲</button>
+          <button type="button" class="plan3d-ground" id="plan3d-ground" data-ground="grass"
+            title="Make the outside a parking lot" aria-label="Make the outside a parking lot"></button>
         </div>
-        <button type="button" class="plan-outside-add" id="floorplan-add-outside">+ Outside Camera</button>
         <p class="plan3d-fallback hidden" id="plan3d-fallback">The building layout needs 3D graphics (WebGL), which this
           browser has turned off or does not support.</p>
       </div>
@@ -404,7 +413,6 @@
 
   <template id="camera-marker-template">
     <div class="plan-camera" role="group" tabindex="0" aria-label="Camera. Click to view.">
-      <button type="button" class="plan-camera-position" title="Move camera to the next wall position" aria-label="Move camera to the next wall position">→</button>
       <span class="plan-camera-name"><span class="plan-camera-dot" aria-hidden="true"></span><span class="plan-camera-text"></span></span>
       <button type="button" class="plan-camera-rotate" title="Turn camera clockwise" aria-label="Turn camera clockwise">↻</button>
     </div>

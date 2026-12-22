@@ -92,7 +92,7 @@ header .actions { flex-wrap: wrap; min-width: 0; }
       "brand brand brand user user user"
       "building building building building building building"
       "switch switch switch switch switch switch"
-      "alerts alerts detect detect add add";
+      "alerts alerts alerts detect detect detect";
   }
   header .actions { display: contents; }
   header .brand { grid-area: brand; }
@@ -101,7 +101,6 @@ header .actions { flex-wrap: wrap; min-width: 0; }
   #account-switcher { grid-area: switch; }
   #alerts-wrap { grid-area: alerts; }
   header .detection-button { grid-area: detect; }
-  #add-btn { grid-area: add; }
   header #zone-back { grid-area: user; justify-self: end; padding: 8px 12px; }
   header button, header .detection-button {
     padding: 8px 4px; font-size: 13px; white-space: nowrap; text-align: center;
@@ -140,10 +139,6 @@ header .actions { flex-wrap: wrap; min-width: 0; }
 .alerts-dropdown-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
 
 main { padding: 20px; }
-.feed-hint {
-  max-width: 1000px; margin: 0 auto 12px; text-align: center;
-  color: var(--muted); font-size: 13px;
-}
 .grid { display: flex; justify-content: center; gap: 14px; margin-bottom: 40px; }
 .grid .tile { flex: 1 1 0; min-width: 0; max-width: 1000px; align-self: flex-start; }
 
@@ -166,6 +161,18 @@ main { padding: 20px; }
 .side-label { display: flex; align-items: center; gap: 6px; padding: 6px 10px 0; font-size: 13px; font-weight: 600; }
 .side-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-time { display: block; min-height: 1.4em; padding: 0 10px 6px; font-size: 11px; color: var(--muted); }
+/* The last box adds a camera: an empty picture with a dashed edge. */
+.side-add { border: 1px dashed var(--border); background: transparent; color: var(--muted); }
+.side-add .side-picture { background: transparent; }
+.side-add-inner {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 4px;
+  font-size: 13px; font-weight: 600;
+}
+.side-add-plus {
+  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  border: 1px solid currentColor; font-size: 20px; line-height: 1;
+}
+.side-add:hover { border-color: var(--accent); color: var(--accent); }
 /* No room beside the feed on a phone: a row under it that scrolls sideways. */
 @media (max-width: 700px) {
   .grid { flex-direction: column; }
@@ -189,26 +196,17 @@ body.admin-picking #empty,
 body.admin-picking #grid,
 body.admin-picking #alerts { display: none !important; }
 
-/* ---- interactive building floor plan ---- */
+/* ---- the building layout (3D) ---- */
 .floorplan { margin-bottom: 18px; }
-.floorplan-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
 .floorplan-head h2 { margin: 0 0 4px; }
 .floorplan-head .hint { margin: 0; }
-.floorplan-controls { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
-.floorplan-controls label { margin: 0; }
-.floorplan-controls select { width: auto; min-width: 200px; }
-.floorplan-controls button { white-space: nowrap; }
-.floorplan-edit-bar { display: flex; justify-content: flex-start; margin-top: 14px; }
-.floorplan-edit-bar + .floorplan-board { margin-top: 8px; }
-#floorplan-edit[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* Locked (the default): the layout is a picture. Only the cameras, to view
-   them, the "+ camera" buttons and the building's corner resize handle respond.
-   Everything else that changes the layout is hidden or inert until Edit is
-   pressed. */
+   them, the "+ camera" buttons, "+ Outside camera", the grass / parking lot
+   circle and the building's corner resize handle respond. Everything else
+   that changes the layout is hidden or inert until Edit is pressed. */
 .floorplan:not(.editing) .edit-only,
 .floorplan-board:not(.editing) .plan-resize,
-.floorplan-board:not(.editing) .plan-camera-position,
 .floorplan-board:not(.editing) .plan-camera-rotate,
 .floorplan-board:not(.editing) .plan-room-close { display: none; }
 .floorplan-board:not(.editing) .plan-room-name,
@@ -220,7 +218,8 @@ body.admin-picking #alerts { display: none !important; }
 .floorplan-board {
   --tag-bg: rgba(15, 23, 42, .86);
   --tag-line: rgba(255, 255, 255, .22);
-  position: relative; height: clamp(420px, 54vw, 720px); margin-top: 16px;
+  --glass: rgba(13, 18, 28, .82);
+  position: relative; height: clamp(420px, 54vw, 720px); margin-top: 14px;
   border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
   background: radial-gradient(circle at 50% 45%, #2c3a4d, #0e1116 75%);
   user-select: none; -webkit-user-select: none;
@@ -234,6 +233,7 @@ body.admin-picking #alerts { display: none !important; }
 .plan3d-canvas[data-over="camera"] { cursor: pointer; }
 .floorplan-board.editing .plan3d-canvas { touch-action: none; }
 .floorplan-board.editing .plan3d-canvas[data-over="part"] { cursor: move; }
+.floorplan-board.editing .plan3d-canvas[data-over="name"] { cursor: text; }
 .plan3d-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .plan3d-labels > * { position: absolute; left: 0; top: 0; margin: 0; pointer-events: auto; will-change: transform; }
 .plan3d-labels > .off { visibility: hidden; pointer-events: none; }
@@ -251,31 +251,89 @@ body.admin-picking #alerts { display: none !important; }
   margin: 0; padding: 24px; color: var(--muted); text-align: center;
 }
 
-/* View buttons (top right) and the outside-camera button (bottom left) stay
-   put while the model turns. */
-.plan3d-hud { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
-.plan3d-hud button, .plan-outside-add {
-  min-height: 34px; padding: 6px 12px; border: 1px solid var(--tag-line); border-radius: 8px;
-  background: var(--tag-bg); font-weight: 600; cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+/* The layout's controls, top left: building, Edit, + Room, + Outside camera. */
+.plan3d-bar {
+  position: absolute; z-index: 2; top: 10px; left: 10px; max-width: calc(100% - 72px);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px;
+  border: 1px solid var(--tag-line); border-radius: 12px; background: var(--glass);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
 }
-.plan3d-hud button.square { width: 34px; padding: 0; font-size: 17px; }
-.plan3d-hud button:hover, .plan-outside-add:hover { border-color: var(--accent); background: #1e3a8a; }
-.plan-outside-add { position: absolute; left: 10px; bottom: 10px; }
-.plan-outside-add:disabled { opacity: .5; cursor: default; }
+.plan3d-bar > button, .plan3d-building {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px;
+  border: 1px solid transparent; border-radius: 8px; background: transparent;
+  font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.plan3d-bar > button:hover { background: rgba(255, 255, 255, .08); border-color: var(--tag-line); }
+.plan3d-bar > button:disabled { opacity: .5; cursor: default; }
+.plan3d-bar svg {
+  flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.plan3d-building {
+  position: relative; padding: 0 4px 0 10px; margin: 0; color: #fff;
+  background: rgba(255, 255, 255, .06); border-color: var(--tag-line);
+}
+.plan3d-building:focus-within { border-color: var(--accent); }
+.plan3d-building select {
+  width: auto; max-width: 190px; height: 30px; margin: 0; padding: 0 22px 0 2px;
+  border: 0; background-color: transparent; color: #fff; font-weight: 700; font-size: 13px;
+  text-overflow: ellipsis; cursor: pointer;
+}
+.plan3d-building select:focus { outline: none; }
+.plan3d-building select option { background: var(--panel); color: var(--text); }
+.plan3d-edit { color: #fff; }
+.plan3d-edit .when-editing { display: none; }
+.plan3d-edit[aria-pressed="true"] { background: var(--accent) !important; border-color: #93c5fd !important; }
+.plan3d-edit[aria-pressed="true"] .when-editing { display: block; }
+.plan3d-edit[aria-pressed="true"] .when-locked { display: none; }
 
-.floorplan-building-name {
-  padding: 4px 12px; border: 1px solid var(--tag-line); border-radius: 999px;
-  background: var(--tag-bg); font-size: 13px !important; font-weight: 700; white-space: nowrap;
-  max-width: 260px; overflow: hidden; text-overflow: ellipsis;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+/* The view, down the right side; the last circle switches the outside
+   between grass and a parking lot and shows the one it switches to. */
+.plan3d-hud {
+  position: absolute; z-index: 2; top: 10px; right: 10px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
 }
-.plan-room { display: flex; align-items: center; gap: 3px; }
-.plan-room-name {
-  max-width: 140px; height: 24px; padding: 0 9px; border: 1px solid var(--tag-line); border-radius: 6px;
-  background: var(--tag-bg); font-weight: 700; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis;
+.plan3d-hud button {
+  display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
+  border: 1px solid var(--tag-line); border-radius: 50%; background: var(--glass);
+  font-size: 17px; font-weight: 600; cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .35);
 }
+.plan3d-hud #plan3d-mode { font-size: 12px; font-weight: 800; letter-spacing: .02em; }
+.plan3d-hud button:hover { border-color: var(--accent); background: #1e3a8a; }
+.plan3d-hud .plan3d-ground {
+  width: 40px; height: 40px; margin-top: 8px; border: 2px solid rgba(255, 255, 255, .85);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .45);
+}
+.plan3d-ground[data-ground="grass"] {
+  background:
+    linear-gradient(90deg, transparent 30%, rgba(255, 255, 255, .55) 30% 34%, transparent 34% 66%,
+      rgba(255, 255, 255, .55) 66% 70%, transparent 70%) 0 100% / 100% 30% no-repeat,
+    #474d56;
+}
+.plan3d-ground[data-ground="grass"]::after { content: "P"; color: #fff; font-size: 17px; font-weight: 800; }
+.plan3d-ground[data-ground="parking"] {
+  background: linear-gradient(90deg, #58a04e 50%, #4f9447 50%) 0 0 / 12px 100%;
+}
+.plan3d-ground[data-ground="parking"]::after {
+  content: ""; width: 12px; height: 16px; margin-top: -2px; background: #2f6b2a;
+  clip-path: polygon(50% 0, 100% 70%, 62% 70%, 62% 100%, 38% 100%, 38% 70%, 0 70%);
+}
+.plan3d-hud .plan3d-ground:hover { border-color: #93c5fd; }
+.plan3d-hud .plan3d-ground:disabled { opacity: .5; cursor: default; }
+
+/* The names are painted on the floors. These buttons are for the keyboard
+   (Enter renames, arrow keys move) and are only seen while they have the
+   keyboard's focus. */
+.floorplan-building-name, .plan-room-name {
+  padding: 4px 10px; border: 1px solid var(--accent); border-radius: 6px;
+  background: #1e3a8a; font-weight: 700; white-space: nowrap;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  opacity: 0; pointer-events: none !important;
+}
+.floorplan-building-name:focus-visible, .plan-room-name:focus-visible { opacity: 1; outline: 2px solid #fff; }
+.plan-room { display: flex; align-items: center; gap: 3px; } /* absolute, like every tag */
+.plan-room-name { position: absolute; left: 0; bottom: calc(100% + 4px); }
 .plan-room-close {
   display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
   border: 1px solid var(--tag-line); border-radius: 6px; background: var(--tag-bg); font-size: 11px;
@@ -286,14 +344,13 @@ body.admin-picking #alerts { display: none !important; }
   display: grid; place-items: center; height: 24px; padding: 0 6px;
   border: 1px solid rgba(15, 23, 42, .45); border-radius: 6px;
   background: rgba(255, 255, 255, .94); color: #0f172a !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .25);
 }
 .plan-add-cam svg {
   width: 28px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
 .plan-add-cam:hover { background: #dbeafe; border-color: #2563eb; color: #1d4ed8 !important; }
-.floorplan-board.editing .plan-room-name:hover,
-.floorplan-board.editing .floorplan-building-name:hover { border-color: var(--accent); background: #1e3a8a; }
 .plan-resize, .floorplan-building-resize {
   display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
   border: 1px solid #1f2937; border-radius: 6px; background: rgba(255, 255, 255, .95); color: #1f2937;
@@ -308,10 +365,17 @@ body.admin-picking #alerts { display: none !important; }
   transform: scaleX(-1);
 }
 .floorplan-empty {
-  width: min(240px, 60%); padding: 8px 12px; border-radius: 8px;
-  background: var(--tag-bg); color: #e2e8f0; font-size: 12px; text-align: center;
-  pointer-events: none !important;
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border-radius: 999px;
+  border: 1px solid var(--tag-line); background: var(--tag-bg); color: #e2e8f0;
+  font-size: 13px; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, .35);
 }
+/* The part that adds the room looks like a button. */
+.floorplan-board .floorplan-empty-add {
+  padding: 5px 12px; border: 1px solid #93c5fd; border-radius: 999px;
+  background: var(--accent); color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.floorplan-board .floorplan-empty-add:hover { background: #2563eb; text-decoration: underline; }
+.floorplan-empty-add:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 .plan-camera { display: flex; align-items: center; gap: 3px; cursor: pointer; border-radius: 999px; }
 .plan-camera:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
@@ -327,35 +391,33 @@ body.admin-picking #alerts { display: none !important; }
 .plan-camera[data-state="error"] .plan-camera-dot { background: var(--danger); }
 .plan-camera.hover .plan-camera-name { border-color: #fff; }
 .plan-camera.active .plan-camera-name { background: var(--accent); border-color: #bfdbfe; }
-.plan-camera-rotate, .plan-camera-position {
+.plan-camera-rotate {
   display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
   border: 1px solid #1f2937; border-radius: 50%; background: rgba(255, 255, 255, .95);
   color: #1f2937 !important; font-size: 13px !important; line-height: 1;
 }
-.plan-camera-rotate:hover, .plan-camera-position:hover { background: #dbeafe; border-color: #2563eb; color: #1d4ed8 !important; }
+.plan-camera-rotate:hover { background: #dbeafe; border-color: #2563eb; color: #1d4ed8 !important; }
 
 /* Fingers need bigger targets than a mouse. */
 @media (pointer: coarse) {
-  .plan-room-name, .plan-add-cam { height: 30px; }
+  .plan-add-cam { height: 30px; }
   .plan-room-close { width: 30px; height: 30px; }
-  .plan-camera-rotate, .plan-camera-position { width: 28px; height: 28px; }
+  .plan-camera-rotate { width: 28px; height: 28px; }
   .plan-camera-name { padding-top: 5px; padding-bottom: 5px; }
   .plan-resize { width: 30px; height: 30px; }
   .floorplan-building-resize { width: 34px; height: 34px; }
-  .plan3d-hud button, .plan-outside-add { min-height: 38px; }
-  .plan3d-hud button.square { width: 38px; }
-}
-@media (max-width: 800px) {
-  .floorplan-controls { width: 100%; }
-  .floorplan-controls select { flex: 1; }
+  .plan3d-bar > button, .plan3d-building { height: 36px; }
+  .plan3d-hud button { width: 40px; height: 40px; }
+  .plan3d-hud .plan3d-ground { width: 44px; height: 44px; }
 }
 /* A narrow board (a phone): smaller names, so they hide less of the model.
    The buttons keep a size a finger can hit. */
+.floorplan-board.compact .plan3d-bar { gap: 4px; padding: 4px; }
+.floorplan-board.compact .plan3d-bar > button { padding: 0 9px; }
+.floorplan-board.compact .plan3d-building select { max-width: 130px; }
 .floorplan-board.compact .plan-camera-name { max-width: 104px; font-size: 10px; padding-left: 5px; padding-right: 6px; }
-.floorplan-board.compact .plan-room-name { max-width: 100px; padding-left: 7px; padding-right: 7px; font-size: 11px; }
 .floorplan-board.compact .plan-add-cam { padding: 0 4px; }
 .floorplan-board.compact .plan-add-cam svg { width: 24px; }
-.floorplan-board.compact .floorplan-building-name { max-width: 160px; padding: 3px 9px; font-size: 12px !important; }
 .floorplan-board.crowded .plan-camera:not(.active) .plan-camera-text { display: none; }
 .floorplan-board.crowded .plan-camera:not(.active) .plan-camera-name { padding: 6px; }
 .floorplan-board.crowded .plan-camera:not(.active) .plan-camera-dot { width: 9px; height: 9px; }

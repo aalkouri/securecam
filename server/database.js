@@ -207,6 +207,8 @@ ensureColumn('buildings', 'plan_x', 'REAL NOT NULL DEFAULT 12');
 ensureColumn('buildings', 'plan_y', 'REAL NOT NULL DEFAULT 14');
 ensureColumn('buildings', 'plan_w', 'REAL NOT NULL DEFAULT 76');
 ensureColumn('buildings', 'plan_h', 'REAL NOT NULL DEFAULT 72');
+// What the area around the building is in the 3D layout: lawn or a parking lot.
+ensureColumn('buildings', 'ground', "TEXT NOT NULL DEFAULT 'grass'");
 if (addedBuildingPosition) {
   // Leave a margin around older outlines so they can actually be dragged.
   db.exec(`UPDATE buildings SET
@@ -428,7 +430,7 @@ function ownsBuilding(buildingId, ownerId) {
 export function listBuildings(ownerId) {
   const buildings = db.prepare(`SELECT id, name, created_at AS createdAt,
     plan_x AS planX, plan_y AS planY, plan_w AS planW, plan_h AS planH,
-    plan_right AS planRight, plan_bottom AS planBottom
+    plan_right AS planRight, plan_bottom AS planBottom, ground
     FROM buildings WHERE owner_id = ? ORDER BY name COLLATE NOCASE`).all(ownerId);
   const rooms = db.prepare(`SELECT id, building_id AS buildingId, name, created_at AS createdAt,
     x, y, w, h FROM rooms WHERE building_id IN (SELECT id FROM buildings WHERE owner_id = ?)
@@ -443,6 +445,7 @@ export function listBuildings(ownerId) {
     planH: building.planH,
     planRight: building.planRight,
     planBottom: building.planBottom,
+    ground: building.ground === 'parking' ? 'parking' : 'grass',
     rooms: rooms.filter((room) => room.buildingId === building.id)
       .map(({ buildingId, ...room }) => room),
   }));
@@ -453,7 +456,7 @@ export function createBuilding(value, ownerId) {
   if (db.prepare('SELECT 1 FROM buildings WHERE owner_id = ? AND name COLLATE NOCASE = ?').get(ownerId, name)) {
     throw new Error('A building with that name already exists');
   }
-  const building = { id: crypto.randomUUID(), name, ...normalizeBuildingLayout({}) };
+  const building = { id: crypto.randomUUID(), name, ...normalizeBuildingLayout({}), ground: 'grass' };
   db.prepare('INSERT INTO buildings (id, owner_id, name, created_at) VALUES (?, ?, ?, ?)')
     .run(building.id, ownerId, building.name, new Date().toISOString());
   return { ...building, rooms: [] };
@@ -541,6 +544,14 @@ export function updateBuildingLayout(buildingId, ownerId, layout = {}) {
     WHERE id = ?`).run(next.planX, next.planY, next.planW, next.planH,
     next.planRight, next.planBottom, buildingId);
   return result.changes ? next : null;
+}
+
+// Grass or a parking lot around the building. Anything else is refused.
+export function setBuildingGround(buildingId, ownerId, ground) {
+  if (ground !== 'grass' && ground !== 'parking') throw new Error('Choose grass or parking');
+  if (!ownsBuilding(buildingId, ownerId)) return null;
+  db.prepare('UPDATE buildings SET ground = ? WHERE id = ?').run(ground, buildingId);
+  return { id: buildingId, ground };
 }
 
 export function renameBuilding(buildingId, ownerId, value) {
