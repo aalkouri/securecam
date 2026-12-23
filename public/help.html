@@ -74,6 +74,30 @@
         you don't care about (you can undo it, or bring it back from Archived).</p>
     </section>
 
+    <section class="panel" id="printer">
+      <h2>Watching a Bambu Lab 3D printer</h2>
+      <p>SecureCam can show a printer's chamber camera and, with the serial number, what it is printing.
+        Add a camera and choose <strong>Bambu</strong> as the camera type.</p>
+      <ol>
+        <li>On the printer's screen: Settings → LAN Only → turn <strong>LAN Only Liveview</strong> on.
+          Leave <em>LAN Only mode</em> off, so Bambu Handy and the cloud keep working. The printer's IP
+          address and access code are on that screen; the serial number is in Settings → Device.</li>
+        <li>If SecureCam runs on the same network as the printer, type the IP address and access code and
+          press <em>Test connection</em>. That is all.</li>
+        <li>If SecureCam runs somewhere else (the hosted site), it needs a <strong>relay</strong>: a small
+          program on a home computer that is on the printer's network, reached over
+          <a href="https://tailscale.com" rel="noopener noreferrer" target="_blank">Tailscale</a>. With Tailscale
+          running on that computer and on the SecureCam server, open a terminal in the SecureCam folder there and run
+          <code>npm run bambu-relay</code>. It prints the address to type into <em>Relay address</em>.
+          Keep it running: while that computer is off or asleep the printer shows as offline.</li>
+      </ol>
+      <p><strong>Never forward a router port to the printer.</strong> The access code also opens the printer's
+        control and file access. With a relay, the access code is kept on your home computer and never on the
+        SecureCam server. SecureCam only reads from the printer; it cannot pause or stop a print.</p>
+      <p class="hint">If the printer says the access code was refused, it may have been regenerated on the
+        printer's screen: type the new one in Edit camera (✎) and press Test connection.</p>
+    </section>
+
     <section class="panel">
       <h2>Saved clips, retention and privacy</h2>
       <p>Each alert keeps a ten-second clip. Every night the day's clips are saved and kept for 30 days.

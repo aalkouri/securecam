@@ -44,6 +44,16 @@ function validateCameraInput(payload) {
     if (!/^[A-Za-z0-9]+$/.test(payload.username.trim())) {
       throw new Error('Username may only use letters and numbers');
     }
+  } else if (payload.type === 'bambu') {
+    if (!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(payload.host)) {
+      throw new Error('Enter the printer\'s IP address, e.g. 192.168.1.60');
+    }
+    if (payload.accessCode && !/^[A-Za-z0-9]{4,32}$/.test(payload.accessCode)) {
+      throw new Error('The access code is letters and numbers only, as shown on the printer\'s LAN Only screen');
+    }
+    if (payload.serial && !/^[A-Za-z0-9]{6,32}$/.test(payload.serial)) {
+      throw new Error('The serial number is letters and numbers only');
+    }
   } else if (payload.url && !validStreamUrl(payload.url.trim())) {
     throw new Error('Enter a complete stream URL, e.g. rtsp://user:password@192.168.1.50:554/stream1');
   }
@@ -275,6 +285,62 @@ function drawLive(pill, overlay, camera, live) {
 
 const latestCamera = (camera) => cameras.find((c) => c.id === camera.id) || camera;
 
+// ---------- print status (a Bambu printer's camera) ----------
+function duration(minutes) {
+  const m = Math.max(0, Math.round(minutes));
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+}
+
+// One line about what the printer is doing, or why that is not known.
+// { text, kind }: kind is '', 'warn' or 'bad' for the colour.
+function printText(camera) {
+  const p = camera.type === 'bambu' && camera.enabled ? camera.print : null;
+  if (!p) return null;
+  if (p.link === 'none') return { text: 'Add the printer\'s serial number for print status', kind: '' };
+  if (p.link === 'auth') return { text: 'Print status: the access code was refused. Update it in Edit camera.', kind: 'bad' };
+  if (p.link === 'serial') return { text: 'Print status: the printer sends nothing for this serial number. Check it in Edit camera.', kind: 'bad' };
+  if (p.link === 'relay') return { text: 'Print status: the relay is not answering', kind: 'bad' };
+  if (p.link === 'connecting' || !p.gcode_state) {
+    return p.link === 'offline' ? { text: 'Print status: the printer is not answering', kind: 'bad' } : { text: 'Print status: connecting…', kind: '' };
+  }
+  const percent = Number.isFinite(p.mc_percent) ? ` ${p.mc_percent}%` : '';
+  const parts = [];
+  let kind = '';
+  if (p.gcode_state === 'RUNNING') {
+    parts.push(`Printing${percent}`);
+    if (Number.isFinite(p.mc_remaining_time)) parts.push(`${duration(p.mc_remaining_time)} left`);
+    if (p.total_layer_num > 0) parts.push(`layer ${p.layer_num ?? 0}/${p.total_layer_num}`);
+  } else if (p.gcode_state === 'PREPARE' || p.gcode_state === 'SLICING' || p.gcode_state === 'INIT') {
+    parts.push('Preparing to print');
+  } else if (p.gcode_state === 'PAUSE') {
+    parts.push(`Paused${percent ? ` at${percent}` : ''}`);
+    kind = 'warn';
+  } else if (p.gcode_state === 'FINISH') {
+    parts.push('Print finished');
+  } else if (p.gcode_state === 'FAILED') {
+    parts.push('Print failed');
+    kind = 'bad';
+  } else if (p.gcode_state === 'IDLE') {
+    parts.push('Printer idle');
+  } else {
+    parts.push('Printer state unknown');
+  }
+  if (p.print_error && kind !== 'bad') { parts.push('printer reports an error'); kind = 'warn'; }
+  if (p.subtask_name && !['IDLE', 'UNKNOWN', 'OFFLINE'].includes(p.gcode_state)) parts.push(p.subtask_name);
+  // The numbers are the last the printer sent; say so when it has gone quiet.
+  if (p.link === 'offline') { parts.push('printer not answering now'); kind = kind || 'warn'; }
+  return { text: parts.join(' · '), kind };
+}
+
+function drawPrint(el, camera) {
+  const line = printText(camera);
+  el.classList.toggle('hidden', !line);
+  if (!line) return;
+  el.className = `print-status ${line.kind}`.trim();
+  if (el.textContent !== line.text) el.textContent = line.text;
+  el.title = line.text;
+}
+
 // ---------- tiles ----------
 function renderStatus(tile) {
   const { camera } = tile;
@@ -297,6 +363,7 @@ function renderStatus(tile) {
 function drawTile(tile) {
   const live = liveState(tile.camera, tile.player?.state);
   drawLive(tile.el.querySelector('.live-pill'), tile.el.querySelector('.live-overlay'), tile.camera, live);
+  drawPrint(tile.el.querySelector('.print-status'), tile.camera);
   if (focus.camera?.id === tile.camera.id) drawFocusLive();
 }
 
@@ -456,7 +523,7 @@ function selectCamera(id) {
 
 // A camera's stream config changed; the tile must reconnect.
 function configKey(c) {
-  return JSON.stringify([c.type, c.url, c.subUrl, c.host, c.port, c.username]);
+  return JSON.stringify([c.type, c.url, c.subUrl, c.host, c.port, c.username, c.relay]);
 }
 
 async function refresh() {
@@ -544,6 +611,7 @@ function drawFocusLive() {
   const camera = latestCamera(focus.camera);
   drawLive(document.getElementById('focus-live'), document.getElementById('focus-overlay'),
     camera, liveState(camera, focus.player?.state));
+  drawPrint(document.getElementById('focus-print'), camera);
 }
 
 // The quality button only offers what can be switched to right now: while HD
@@ -587,6 +655,8 @@ function openFocus(camera) {
   focus.name.textContent = camera.name;
   focus.el.classList.remove('hidden');
   document.body.classList.add('no-scroll');
+  // A printer's camera is not searched for people or vehicles.
+  document.getElementById('focus-zone').classList.toggle('hidden', camera.type === 'bambu');
   cardCameraChanged(camera);
   loadFocusStream();
 }
@@ -767,8 +837,67 @@ function showTypeFields() {
   const type = field('cam-type').value;
   field('fields-reolink').classList.toggle('hidden', type !== 'reolink');
   field('fields-generic').classList.toggle('hidden', type !== 'generic');
+  field('fields-bambu').classList.toggle('hidden', type !== 'bambu');
+  // A secret typed for one kind of camera never stays behind in a hidden box.
+  if (type !== 'bambu') field('cam-bambu-code').value = '';
+  if (type !== 'reolink') field('cam-password').value = '';
+  field('cam-enabled-text').textContent = type === 'bambu'
+    ? 'Camera on (show its video and print status)'
+    : 'Camera on (show its video and look for people and vehicles)';
+  setCodeShown(false);
+  updateTestButton();
 }
-field('cam-type').addEventListener('change', showTypeFields);
+
+// Choosing Bambu for a new camera suggests its name and a "Printer" room.
+function suggestPrinterPlacement() {
+  if (editingId || field('cam-type').value !== 'bambu') return;
+  const nameBox = field('cam-name');
+  if (!nameBox.value.trim() || / - CAMERA( \d+)?$/.test(nameBox.value.trim())) {
+    let name = 'Bambu P2S';
+    for (let n = 2; cameraNameExists(name); n += 1) name = `Bambu P2S ${n}`;
+    nameBox.value = name;
+  }
+  if (dialogPlacement?.fixed) return;
+  const building = buildings.find((b) => b.id === field('cam-building').value);
+  const printerRoom = building?.rooms.find((r) => r.name.trim().toLowerCase() === 'printer');
+  if (printerRoom) {
+    field('cam-room').value = printerRoom.id;
+  } else if (!field('cam-room').value || field('cam-building').value === '__new__') {
+    if (building) field('cam-room').value = '__new__';
+    if (!field('cam-new-room').value.trim()) field('cam-new-room').value = 'Printer';
+  }
+  updatePlacementFields();
+}
+
+// Test connection needs an address and an access code (a saved one will do).
+function updateTestButton() {
+  const btn = field('cam-test');
+  if (field('cam-type').value !== 'bambu') { btn.disabled = false; btn.title = ''; return; }
+  const saved = cameras.find((c) => c.id === editingId);
+  const hasCode = Boolean(field('cam-bambu-code').value.trim() || (saved?.type === 'bambu' && saved.hasCode));
+  btn.disabled = !(field('cam-bambu-host').value.trim() && hasCode);
+  btn.title = btn.disabled ? 'Fill in the printer\'s address and access code first' : '';
+  field('cam-bambu-serial-hint').classList.toggle('hidden', Boolean(field('cam-bambu-serial').value.trim()));
+}
+
+const codeShow = document.getElementById('cam-bambu-code-show');
+function setCodeShown(shown) {
+  field('cam-bambu-code').type = shown ? 'text' : 'password';
+  codeShow.textContent = shown ? 'Hide' : 'Show';
+  codeShow.setAttribute('aria-pressed', String(shown));
+  codeShow.setAttribute('aria-label', shown ? 'Hide access code' : 'Show access code');
+}
+codeShow.addEventListener('click', () => setCodeShown(field('cam-bambu-code').type === 'password'));
+for (const id of ['cam-bambu-host', 'cam-bambu-code', 'cam-bambu-serial', 'cam-bambu-relay']) {
+  field(id).addEventListener('input', updateTestButton);
+}
+field('cam-bambu-serial').addEventListener('change', () => {
+  field('cam-bambu-serial').value = field('cam-bambu-serial').value.trim().toUpperCase();
+});
+field('cam-type').addEventListener('change', () => {
+  showTypeFields();
+  suggestPrinterPlacement();
+});
 
 // The camera's address and password stay hidden until asked for.
 function setConcealed(boxId, concealed) {
@@ -1276,6 +1405,14 @@ async function openDialog(camera, placement = {}) {
   field('cam-api-port').value = camera?.apiPort || '';
   field('cam-api-secure').checked = camera?.apiSecure !== false;
   field('cam-enabled').checked = camera ? camera.enabled : true;
+  const printer = camera?.type === 'bambu' ? camera : null;
+  field('cam-bambu-host').value = printer?.host || '';
+  field('cam-bambu-serial').value = printer?.serial || '';
+  field('cam-bambu-relay').value = printer?.relay || '';
+  // The access code is never sent back here; the box only says one is saved.
+  field('cam-bambu-code').value = '';
+  field('cam-bambu-code').placeholder = printer?.hasCode ? '•••• saved, leave blank to keep' : '';
+  setConcealed('cam-bambu-host-box', Boolean(printer?.host));
   showTypeFields();
   // Advanced options open by themselves only when something in them was changed.
   field('cam-advanced').open = Boolean(camera && (camera.apiPort || camera.port && camera.port !== 554 || camera.username && camera.username !== 'admin'));
@@ -1298,15 +1435,32 @@ function formPayload() {
   host = host.split("/")[0].split(":")[0].trim();
   const rawName = field('cam-name').value.trim();
   const name = rawName || `Camera ${cameras.length + (editingId ? 0 : 1)}`;
-  return {
-    id: editingId || undefined,
-    name,
-    type: field('cam-type').value,
+  const placement = {
     outside,
     buildingId: fixed ? dialogPlacement.buildingId : (creatingBuilding ? '' : buildingId),
     roomId: fixed ? dialogPlacement.roomId : (outside || creatingRoom ? '' : roomId),
     newBuilding: !fixed && creatingBuilding ? field('cam-new-building').value.trim() : '',
     newRoom: !fixed && creatingRoom ? field('cam-new-room').value.trim() : '',
+  };
+  // A printer sends its own few fields and nothing typed for another kind.
+  if (field('cam-type').value === 'bambu') {
+    return {
+      id: editingId || undefined,
+      name,
+      type: 'bambu',
+      ...placement,
+      host: field('cam-bambu-host').value.trim(),
+      accessCode: field('cam-bambu-code').value.trim(),
+      serial: field('cam-bambu-serial').value.trim().toUpperCase(),
+      relay: field('cam-bambu-relay').value.trim(),
+      enabled: field('cam-enabled').checked,
+    };
+  }
+  return {
+    id: editingId || undefined,
+    name,
+    type: field('cam-type').value,
+    ...placement,
     host,
     port: field('cam-port').value || '554',
     username: field('cam-username').value.trim() || 'admin',
@@ -1336,7 +1490,13 @@ field('cam-test').addEventListener('click', async () => {
   try {
     const payload = formPayload();
     validateCameraInput(payload);
-    const { grid: g, hd } = await api('/api/cameras/test', { method: 'POST', body: JSON.stringify(payload) });
+    const { grid: g, hd, printer } = await api('/api/cameras/test', { method: 'POST', body: JSON.stringify(payload) });
+    if (printer) {
+      const shown = describePrinterTest(printer, payload);
+      testResult.className = `test-result ${shown.kind}`;
+      testResult.textContent = shown.text;
+      return;
+    }
     const lines = [describeStream(hd ? 'Grid (low-res)' : 'Stream', g), describeStream('Full view (HD)', hd)].filter(Boolean);
     const ok = lines.length ? lines.some((l) => l.ok) : false;
     if (ok && lines.some((l) => l.codec === 'hevc') && !PLAYS_HEVC) {
@@ -1353,8 +1513,47 @@ field('cam-test').addEventListener('click', async () => {
     testResult.textContent = `✗ ${err.message}`;
   } finally {
     btn.disabled = false;
+    updateTestButton();
   }
 });
+
+// What Test connection found at a printer, in words. Nothing secret is in
+// the answer, so nothing secret can be shown.
+const PRINT_STATES = {
+  IDLE: 'idle', PREPARE: 'preparing', RUNNING: 'printing', PAUSE: 'paused', FINISH: 'finished', FAILED: 'failed',
+};
+
+function describePrinterTest({ video, status }, payload) {
+  const via = payload.relay ? 'relay' : 'direct';
+  if (!video.ok) {
+    const why = {
+      relay: video.text || 'The relay is not answering.',
+      'no-code': video.text || 'Type the access code again: this relay does not have it.',
+      unreachable: via === 'relay'
+        ? 'The relay cannot reach the printer. Check that the printer is on, LAN Only Liveview is ON, and the relay\'s computer is on the same network.'
+        : 'Cannot reach the printer. Check that it is on, LAN Only Liveview is ON, and this server is on the same network. If it is not, it needs a relay.',
+      auth: 'The printer refused the access code. It may be wrong or regenerated: check the printer\'s LAN Only screen.',
+      tls: 'The printer cut the connection on its camera port (322). Check that LAN Only Liveview is ON; note the printer\'s firmware version if it keeps happening.',
+    }[video.code] || 'The printer\'s camera could not be read.';
+    return { kind: 'bad', text: `✗ ${why}` };
+  }
+  const picture = `Camera: ${video.width}×${video.height}${video.fps ? ` at ${video.fps} fps` : ''}`;
+  if (!status) return { kind: 'ok', text: `✓ Connected\n${picture}\nAdd the serial number for print status.` };
+  if (status.ok) {
+    const state = PRINT_STATES[status.gcode_state] || 'connected';
+    const percent = status.gcode_state === 'RUNNING' && Number.isFinite(status.mc_percent) ? `, ${status.mc_percent}%` : '';
+    return { kind: 'ok', text: `✓ Connected\n${picture}\nPrinter: ${state}${percent}` };
+  }
+  const why = status.code === 'auth'
+    ? 'the access code was refused there'
+    : status.code === 'serial'
+      ? 'the printer sent nothing for this serial number, so it is probably mistyped'
+      : 'its status port (8883) did not answer';
+  return {
+    kind: 'ok',
+    text: `⚠ Camera OK, print status failed\n${picture}\nPrint status: ${why}. You can still save: the camera will work without print status.`,
+  };
+}
 
 camForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1751,6 +1950,13 @@ function applyAccountState(me) {
   if (otherOption) {
     otherOption.hidden = !me.isAdmin;
     otherOption.style.display = me.isAdmin ? '' : 'none';
+  }
+  // A printer's camera is at a private address: on a public server only the
+  // admin may add one.
+  const printerOption = document.querySelector('#cam-type option[value="bambu"]');
+  if (printerOption) {
+    printerOption.hidden = !me.canAddPrinter;
+    printerOption.style.display = me.canAddPrinter ? '' : 'none';
   }
   if (!me.isAdmin) {
     document.body.classList.remove('admin-picking');

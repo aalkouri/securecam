@@ -190,6 +190,7 @@
     <div class="focus-bar">
       <span class="name" id="focus-name"></span>
       <span class="live-pill" id="focus-live" role="status"></span>
+      <span class="print-status hidden" id="focus-print" role="status"></span>
       <div class="tools">
         <span class="quality" id="focus-quality"></span>
         <button id="focus-sound" class="hidden" title="Turn sound on or off"></button>
@@ -307,6 +308,7 @@
       <label for="cam-type">Camera type</label>
       <select id="cam-type">
         <option value="reolink">Reolink</option>
+        <option value="bambu">Bambu</option>
         <option value="generic">Other (enter RTSP URL)</option>
       </select>
 
@@ -356,6 +358,33 @@
         </details>
       </div>
 
+      <!-- A Bambu Lab printer's chamber camera. The user name, port and path
+           are the same on every printer, so they are not asked for. The access
+           code is never sent back to this page: on edit the box stays empty. -->
+      <div id="fields-bambu" class="hidden">
+        <label for="cam-bambu-host">Printer IP or hostname</label>
+        <div class="concealable" id="cam-bambu-host-box">
+          <input type="text" id="cam-bambu-host" placeholder="192.168.1.60" autocomplete="off" spellcheck="false">
+          <p class="concealed-text">Address hidden <button type="button" class="linkish" data-reveal="cam-bambu-host-box">Show</button></p>
+        </div>
+        <label for="cam-bambu-code">LAN access code</label>
+        <div class="password-field">
+          <input type="password" id="cam-bambu-code" autocomplete="new-password" maxlength="32" spellcheck="false">
+          <button type="button" class="reveal-btn" id="cam-bambu-code-show" aria-controls="cam-bambu-code" aria-pressed="false">Show</button>
+        </div>
+        <label for="cam-bambu-serial">Serial number</label>
+        <input type="text" id="cam-bambu-serial" autocomplete="off" maxlength="32" spellcheck="false" placeholder="Optional: needed for print status">
+        <div class="hint" id="cam-bambu-serial-hint">The camera works without it. Add the serial for print status.</div>
+        <label for="cam-bambu-relay">Relay address (Tailscale)</label>
+        <input type="text" id="cam-bambu-relay" autocomplete="off" spellcheck="false" placeholder="100.x.y.z, or blank on the printer's own network">
+        <div class="hint">Needed when SecureCam cannot reach the printer's network itself, as on the hosted site.
+          The relay is a small program on a home computer: <a href="/help.html#printer" target="_blank" rel="noopener">how to set it up</a>.
+          With a relay, the access code is kept on that computer and not on this server.</div>
+        <div class="hint">On printer: Settings → LAN Only → LAN Only Liveview: ON. Leave LAN Only mode: OFF
+          (Handy/cloud keep working). IP + access code are on that screen; serial in Settings → Device.</div>
+        <div class="hint">Do not port-forward the printer. SecureCam reaches it over LAN/Tailscale relay only.</div>
+      </div>
+
       <div id="fields-generic" class="hidden">
         <label for="cam-url">Stream URL</label>
         <div class="concealable" id="cam-url-box">
@@ -365,7 +394,7 @@
         <div class="hint">The main feed uses a lower-bandwidth view where available; the full view loads the original.</div>
       </div>
 
-      <label class="check"><input type="checkbox" id="cam-enabled" checked> Camera on (show its video and look for people and vehicles)</label>
+      <label class="check"><input type="checkbox" id="cam-enabled" checked> <span id="cam-enabled-text">Camera on (show its video and look for people and vehicles)</span></label>
 
       <div class="test-result hidden" id="cam-test-result" role="status"></div>
       <div class="error" id="cam-error" role="alert"></div>
@@ -477,6 +506,8 @@
         <div class="labels">
           <span class="name"></span>
           <span class="location"></span>
+          <!-- A printer's camera: what it is printing (printText in app.js). -->
+          <span class="print-status hidden" role="status"></span>
         </div>
         <div class="tools">
           <button class="icon" data-action="open" title="Open full view" aria-label="Open full view">⛶</button>

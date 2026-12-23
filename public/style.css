@@ -506,6 +506,12 @@ body.admin-picking #alerts { display: none !important; }
 .tile .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .location { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .bar .tools { display: flex; gap: 6px; }
+/* What a printer's camera is printing: under the name, and in the full view's bar. */
+.print-status { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.print-status.warn { color: var(--warn); }
+.print-status.bad { color: var(--danger); }
+.focus-bar .print-status { font-size: 13px; min-width: 0; flex: 1 1 12ch; }
+.focus-bar .live-pill:has(+ .print-status:not(.hidden)) { margin-right: 0; }
 
 .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
