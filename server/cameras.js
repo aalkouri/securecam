@@ -4,8 +4,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './store.js';
+import { checkPrinterHost, checkAccessCode, checkSerial, checkRelay, videoUrl } from './bambu.js';
 
-export const CAMERA_TYPES = ['reolink', 'generic'];
+export const CAMERA_TYPES = ['reolink', 'generic', 'bambu'];
 const URL_SCHEMES = /^(rtsp|rtsps|http|https|test|clip):\/\//i;
 
 // Recorded clips that can stand in for a camera live in data/clips/. They can
@@ -109,6 +110,12 @@ export function streamUrls(cam) {
     // Reolink uses these paths even when the stream is actually H.265.
     return { main: `${base}/h264Preview_01_main`, sub: `${base}/h264Preview_01_sub` };
   }
+  if (cam.type === 'bambu') {
+    // One 1080p H.264 stream. Through a relay it arrives as MPEG-TS over the
+    // private network and this server never holds the access code.
+    if (cam.relay) return { main: `http://${cam.relay}/stream.ts`, sub: null };
+    return { main: videoUrl(cam), sub: null };
+  }
   if (isTest(cam.url) || isClip(cam.url)) {
     // Synthetic or recorded camera: behaves like a two-stream camera
     // (low-res in the grid, full quality in the full view).
@@ -186,6 +193,8 @@ export function validateCamera(body, existing) {
     return validateCamera({ ...body, type: 'generic', url: host }, existing);
   }
 
+  if (type === 'bambu') return { name, type, enabled, ...validatePrinter(body, existing) };
+
   if (type === 'reolink') {
     const host = str(body.host, 300);
     if (!HOST_RE.test(host)) throw new Error('Enter the camera\'s IP address, e.g. 192.168.1.50');
@@ -228,6 +237,24 @@ export function validateCamera(body, existing) {
   return { name, type, enabled, url, subUrl };
 }
 
+// A Bambu Lab printer's chamber camera. The user name, port and path are the
+// same on every printer, so only the address, the access code and (for print
+// status) the serial number are asked for. A blank access code on edit keeps
+// the one already held. With a relay, index.js hands the code to the relay and
+// drops it before saving: `accessCode` here is then only in transit.
+function validatePrinter(body, existing) {
+  const was = existing?.type === 'bambu' ? existing : null;
+  const host = checkPrinterHost(str(body.host, 300));
+  const serial = checkSerial(body.serial === undefined ? was?.serial : body.serial);
+  const relay = checkRelay(body.relay === undefined ? was?.relay : body.relay);
+  const typed = typeof body.accessCode === 'string' ? body.accessCode.trim() : '';
+  const accessCode = typed ? checkAccessCode(typed) : (was?.accessCode || '');
+  // A relay that was already given the code keeps it; anything else needs it.
+  const relayHasIt = Boolean(relay && was?.relay === relay);
+  if (!accessCode && !relayHasIt) throw new Error('Enter the LAN access code from the printer\'s screen');
+  return { host, serial, relay: relay || null, ...(accessCode ? { accessCode } : {}) };
+}
+
 export function publicCamera(cam, extra = {}) {
   const base = {
     id: cam.id,
@@ -245,6 +272,16 @@ export function publicCamera(cam, extra = {}) {
       username: cam.username,
       apiPort: cam.apiPort || null,
       apiSecure: cam.apiSecure !== false,
+    };
+  }
+  if (base.type === 'bambu') {
+    // Never the access code: only whether one is held (here or on the relay).
+    return {
+      ...base,
+      host: cam.host,
+      serial: cam.serial || '',
+      relay: cam.relay || '',
+      hasCode: Boolean(cam.accessCode || cam.relay),
     };
   }
   return { ...base, url: maskUrl(cam.url), subUrl: maskUrl(cam.subUrl) };

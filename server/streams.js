@@ -21,6 +21,11 @@ const PROBE_TIMEOUT_MS = 12_000;
 // segments so an alert can reach back a little before it happened.
 const GRID_BUFFER_SECONDS = 600;
 const HLS_SECONDS_PER_SEGMENT = 2;
+// A printer's camera is never searched for people and has no alert clips, so
+// its buffer is only what a player needs (1080p for ten minutes is ~300 MB).
+const PRINTER_BUFFER_SECONDS = 30;
+// Give up on a stream over HTTP that sends nothing for this long (microseconds).
+const HTTP_TIMEOUT_US = '15000000';
 
 export const VARIANTS = ['grid', 'hd', 'hd-avc'];
 
@@ -28,12 +33,13 @@ export const VARIANTS = ['grid', 'hd', 'hd-avc'];
 
 // Ask the camera what it's sending. Resolves { codec, width, height, audio }
 // (audio: whether there is a sound track) or throws.
-export function probe(url) {
+export function probe(url, camera = null) {
   const clipFile = mediaClipPath(url);
   if (!clipFile && isTest(url)) return Promise.resolve({ codec: 'test', width: 1920, height: 1080, audio: false });
   return new Promise((resolve, reject) => {
-    const args = ['-v', 'error'];
+    const args = ['-v', 'error', ...trustArgs(url, camera)];
     if (url.startsWith('rtsp')) args.push('-rtsp_transport', 'tcp', '-timeout', '10000000');
+    if (url.startsWith('http')) args.push('-rw_timeout', HTTP_TIMEOUT_US);
     args.push('-show_entries', 'stream=codec_type,codec_name,width,height', '-of', 'json', clipFile || url);
     const proc = spawn(FFPROBE, args, { windowsHide: true });
     let out = '';
@@ -50,20 +56,20 @@ export function probe(url) {
         const audio = all.some((x) => x.codec_type === 'audio');
         if (s?.codec_name) return resolve({ codec: s.codec_name, width: s.width, height: s.height, audio });
       } catch { /* fall through */ }
-      reject(new Error(friendly(redact(err.trim().split('\n').pop() || 'No video stream found'))));
+      reject(new Error(friendly(redact(err.trim().split('\n').pop() || 'No video stream found'), camera)));
     });
   });
 }
 
 const codecCache = new Map(); // url -> probe result
 
-async function infoFor(url) {
-  if (!codecCache.has(url)) codecCache.set(url, await probe(url));
+async function infoFor(url, camera) {
+  if (!codecCache.has(url)) codecCache.set(url, await probe(url, camera));
   return codecCache.get(url);
 }
 
-async function codecFor(url) {
-  return (await infoFor(url)).codec;
+async function codecFor(url, camera) {
+  return (await infoFor(url, camera)).codec;
 }
 
 // ---------- ffmpeg arguments ----------
@@ -86,7 +92,14 @@ function testArgs(camera, variant) {
   return [...input, ...X264];
 }
 
-function cameraArgs(url, codec, variant) {
+// A printer's certificate is signed by Bambu's own authority, which ffmpeg
+// does not know, so its camera is the one stream whose certificate is not
+// checked. (Found the hard way: without this ffmpeg ends with "I/O error".)
+function trustArgs(url, camera) {
+  return camera?.type === 'bambu' && url.startsWith('rtsps') ? ['-tls_verify', '0'] : [];
+}
+
+function cameraArgs(url, codec, variant, camera) {
   const input = [];
   const clipFile = mediaClipPath(url);
   if (clipFile) {
@@ -96,8 +109,10 @@ function cameraArgs(url, codec, variant) {
     // There's no separate low-res file, so shrink the clip for the grid.
     if (variant === 'grid') return [...input, '-vf', 'scale=640:-2', '-r', '15', ...X264];
   } else {
+    input.push(...trustArgs(url, camera));
     // Give up on unreachable cameras after 10s (value is in microseconds).
     if (url.startsWith('rtsp')) input.push('-rtsp_transport', 'tcp', '-timeout', '10000000');
+    if (url.startsWith('http')) input.push('-rw_timeout', HTTP_TIMEOUT_US);
     input.push('-i', url);
   }
 
@@ -236,7 +251,7 @@ class StreamManager {
       if (isTest(url) && !mediaClipPath(url)) {
         videoArgs = testArgs(camera, variant);
       } else {
-        videoArgs = cameraArgs(url, await codecFor(url), variant);
+        videoArgs = cameraArgs(url, await codecFor(url, camera), variant, camera);
       }
     } catch (err) {
       return this.#failed(entry, err.message);
@@ -251,7 +266,7 @@ class StreamManager {
       ...(variant === 'grid' ? ['-an'] : ['-map', '0:v:0', '-map', '0:a:0?', '-c:a', 'aac', '-b:a', '96k', '-ac', '2']),
       '-f', 'hls',
       '-hls_time', String(HLS_SECONDS_PER_SEGMENT),
-      '-hls_list_size', String(variant === 'grid' ? GRID_BUFFER_SECONDS / HLS_SECONDS_PER_SEGMENT : 6),
+      '-hls_list_size', String(variant === 'grid' ? bufferSeconds(camera) / HLS_SECONDS_PER_SEGMENT : 6),
       '-hls_flags', 'delete_segments+omit_endlist+independent_segments',
       // fMP4 segments are required for H.265 and work fine for H.264.
       '-hls_segment_type', 'fmp4',
@@ -289,7 +304,7 @@ class StreamManager {
       if (entry.stopped) return;
       // The camera may have changed codec (e.g. a settings change); re-probe next time.
       codecCache.delete(url);
-      this.#failed(entry, friendly(redact(stderr.trim().split('\n').pop() || `ffmpeg exited with code ${code}`)));
+      this.#failed(entry, friendly(redact(stderr.trim().split('\n').pop() || `ffmpeg exited with code ${code}`), camera));
     });
   }
 
@@ -327,8 +342,32 @@ class StreamManager {
   }
 }
 
+const bufferSeconds = (camera) => (camera.type === 'bambu' ? PRINTER_BUFFER_SECONDS : GRID_BUFFER_SECONDS);
+
+// A printer is never reached through the router, so none of the usual advice
+// (forward a port) applies. Through a relay, the relay answers with 401 when
+// the printer refused the code, 404 when it was never told about a printer
+// and 503 when it cannot reach the printer.
+function friendlyPrinter(msg, viaRelay) {
+  if (/401|Unauthorized/i.test(msg)) {
+    return 'The printer refused the access code. It may have been regenerated on the printer: update it in Edit camera.';
+  }
+  if (viaRelay) {
+    if (/404|Not Found/i.test(msg)) return 'The relay has no printer set up. Open Edit camera, type the access code and save.';
+    if (/5XX|503|Server Error/i.test(msg)) {
+      return 'The relay cannot reach the printer. Check that the printer is on and LAN Only Liveview is on.';
+    }
+    return 'The relay is not answering. Check that it is running on your home computer and that Tailscale is connected.';
+  }
+  if (/-138|timed out|refused|unreachable|No route/i.test(msg)) {
+    return 'The printer is not answering. Check that it is on, that LAN Only Liveview is on, and that this server is on the same network.';
+  }
+  return 'The printer cut the connection on its camera port (322). Check that LAN Only Liveview is on.';
+}
+
 // Turn common ffmpeg failures into something a person can act on.
-export function friendly(msg) {
+export function friendly(msg, camera = null) {
+  if (camera?.type === 'bambu') return friendlyPrinter(msg, Boolean(camera.relay));
   if (/401|Unauthorized/i.test(msg)) return 'Wrong password for this camera.';
   if (/refused/i.test(msg)) return 'The camera isn\'t reachable from the internet. Your router may need port 554 forwarded to it.';
   if (/-138|timed out|Connection timed out/i.test(msg)) return 'Can\'t reach a camera at that address. Check the IP and that the camera is powered on.';

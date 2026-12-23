@@ -210,7 +210,8 @@ export class DetectionLoop {
     }
     this.busy = false;
     // Each camera on its own, so one that is offline does not hold up the rest.
-    for (const camera of getCameras().filter((c) => c.enabled)) {
+    // A printer's camera is only watched, never searched for people or vehicles.
+    for (const camera of getCameras().filter((c) => c.enabled && c.type !== 'bambu')) {
       this.check(camera).catch((err) => console.warn(`Detection failed for ${camera.name}: ${err.message}`));
     }
   }

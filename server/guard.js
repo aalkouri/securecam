@@ -6,6 +6,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { config } from './config.js';
 import { gridUrl, hdUrl } from './cameras.js';
+import { assertPrivateHost, relayHost } from './bambu.js';
 
 const blocked = new net.BlockList();
 for (const [addr, bits] of [
@@ -22,13 +23,28 @@ function isBlocked(address, family) {
   return blocked.check(address, family === 6 ? 'ipv6' : 'ipv4');
 }
 
+// A printer's camera is the one kind that lives at a private address, so it
+// is the reverse of the rule below: it may only be at one. On a public
+// deployment only the admin may add it, because this server then connects
+// into its own private network on the account's say-so. `actor` is the person
+// signed in, who may be the admin working inside another account.
+async function assertPrinterAllowed(cam, actor) {
+  if (config.restrictCameraHosts && actor.role !== 'admin') {
+    throw new Error('Printer cameras can only be added by this server\'s owner');
+  }
+  if (cam.relay) await assertPrivateHost(relayHost(cam.relay), 'relay');
+  // Through a relay the printer's name is looked up by the relay, on its network.
+  else await assertPrivateHost(cam.host, 'printer');
+}
+
 // Throws an Error with a message for the user when the camera is not allowed.
-export async function assertCameraAllowed(cam, user, ownedCount) {
+export async function assertCameraAllowed(cam, user, ownedCount, actor = user) {
+  if (cam.type === 'bambu') await assertPrinterAllowed(cam, actor);
   if (user.role === 'admin') return;
   if (config.maxCamerasPerUser > 0 && ownedCount > config.maxCamerasPerUser) {
     throw new Error(`You can have up to ${config.maxCamerasPerUser} cameras`);
   }
-  if (!config.restrictCameraHosts) return;
+  if (!config.restrictCameraHosts || cam.type === 'bambu') return;
   for (const raw of new Set([gridUrl(cam), hdUrl(cam)].filter(Boolean))) {
     let url;
     try { url = new URL(raw); } catch { throw new Error('Invalid camera address'); }

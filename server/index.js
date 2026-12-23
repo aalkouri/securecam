@@ -13,6 +13,10 @@ import {
   needsNonAdminCleanup, markNonAdminCleanupDone, listNonAdminIds, deleteUsers,
 } from './users.js';
 import { assertCameraAllowed } from './guard.js';
+import { config } from './config.js';
+import {
+  printStatus, forgetPrinter, stopPrinters, testPrinterCamera, claimTest, relayConfigure, relayForget,
+} from './printers.js';
 import { streams, STREAM_DIR, probe } from './streams.js';
 import { validateCamera, publicCamera, gridUrl, hdUrl, migrateTestCameraUrls } from './cameras.js';
 import { detection } from './detection.js';
@@ -107,6 +111,9 @@ app.get('/api/me', (req, res) => {
     viewingId: req.user.id,
     viewingName: req.user.name,
     viewingAsSelf: !req.viewingId,
+    // A printer's camera sits at a private address, so on a public server
+    // only the admin may add one (guard.js).
+    canAddPrinter: isAdmin || !config.restrictCameraHosts,
     accounts: isAdmin ? listUsers() : null,
   });
 });
@@ -213,6 +220,7 @@ function viewCamera(cam, placements) {
   const place = map.get(cam.id) || {};
   return publicCamera(cam, {
     status: streams.status(cam.id, 'grid'),
+    ...(cam.type === 'bambu' ? { print: printStatus(cam) } : {}),
     buildingId: place.buildingId || null,
     buildingName: place.buildingName || null,
     roomId: place.roomId || null,
@@ -235,6 +243,18 @@ function findCamera(id, req) {
   return ownCameras(req).find((c) => c.id === id);
 }
 
+// A printer behind a relay: the relay does the pulling, so the access code is
+// handed to it and taken out of what is about to be saved here. If the relay
+// cannot be told, nothing is saved (the error says what to do).
+async function handCodeToRelay(validated, before = null) {
+  if (validated.type !== 'bambu' || !validated.relay) return;
+  // Renaming the camera or turning it off must work while the relay is off.
+  const same = before?.type === 'bambu' && before.relay === validated.relay && before.host === validated.host
+    && (before.serial || '') === (validated.serial || '') && !validated.accessCode;
+  if (!same) await relayConfigure(validated, validated.accessCode);
+  delete validated.accessCode;
+}
+
 function cameraNameTaken(name, req, exceptId = null) {
   const wanted = name.trim().toLowerCase();
   return ownCameras(req).some((cam) => cam.id !== exceptId && cam.name.toLowerCase() === wanted);
@@ -251,9 +271,21 @@ app.post('/api/cameras/test', async (req, res) => {
   let cam;
   try {
     cam = validateCamera(body, body.id ? findCamera(body.id, req) : undefined);
-    await assertCameraAllowed(cam, req.user, 0);
+    await assertCameraAllowed(cam, req.user, 0, req.actualUser);
   } catch (err) {
     return res.status(400).json({ error: err.message });
+  }
+  if (cam.type === 'bambu') {
+    let release;
+    try { release = claimTest(req.actualUser.id); } catch (err) { return res.status(429).json({ error: err.message }); }
+    try {
+      const printer = await testPrinterCamera(cam);
+      // Only how it went is logged: never the address or the access code.
+      console.log(`Printer test: camera ${printer.video.ok ? 'ok' : printer.video.code}, status ${printer.status ? (printer.status.ok ? 'ok' : printer.status.code) : 'not asked'}`);
+      return res.json({ printer });
+    } finally {
+      release();
+    }
   }
   const check = (url) => (url ? probe(url).catch((err) => ({ error: err.message })) : null);
   const [grid, hd] = await Promise.all([check(gridUrl(cam)), check(hdUrl(cam))]);
@@ -264,7 +296,8 @@ app.post('/api/cameras', async (req, res) => {
   try {
     const validated = validateCamera(req.body || {});
     if (cameraNameTaken(validated.name, req)) throw new Error('A camera with that name already exists');
-    await assertCameraAllowed({ ...validated }, req.user, ownCameras(req).length + 1);
+    await assertCameraAllowed({ ...validated }, req.user, ownCameras(req).length + 1, req.actualUser);
+    await handCodeToRelay(validated);
     const placement = resolveCameraPlacement(req.body || {}, null, req.user.id);
     const cam = { id: crypto.randomUUID(), ownerId: req.user.id, ...validated, ...placement };
     const cameras = getCameras();
@@ -284,7 +317,8 @@ app.put('/api/cameras/:id', async (req, res) => {
     const before = findCamera(req.params.id, req);
     const validated = validateCamera(req.body || {}, before);
     if (cameraNameTaken(validated.name, req, before.id)) throw new Error('A camera with that name already exists');
-    await assertCameraAllowed({ ...validated }, req.user, 0);
+    await assertCameraAllowed({ ...validated }, req.user, 0, req.actualUser);
+    await handCodeToRelay(validated, before);
     const previousPlacement = getCameraPlacements().get(before.id) || {};
     const placement = resolveCameraPlacement(req.body || {}, previousPlacement, req.user.id);
     placement.cameraX = previousPlacement.cameraX;
@@ -299,6 +333,9 @@ app.put('/api/cameras/:id', async (req, res) => {
     saveCameras(cameras);
     setCameraPlacement(cam.id, placement);
     forgetStill(cam.id); // it may now be pointed at another camera
+    forgetPrinter(cam.id);
+    // A relay that is no longer used must not be left holding the access code.
+    if (before.type === 'bambu' && before.relay && before.relay !== cam.relay) relayForget(before);
     if (cam.enabled) streams.startCamera(cam); else streams.stopCamera(cam.id);
     res.json(viewCamera(cam));
   } catch (err) {
@@ -320,11 +357,16 @@ app.put('/api/cameras/:id/marker', (req, res) => {
 
 app.delete('/api/cameras/:id', (req, res) => {
   if (!findCamera(req.params.id, req)) return res.status(404).json({ error: 'Camera not found' });
+  const gone = findCamera(req.params.id, req);
   const next = getCameras().filter((c) => c.id !== req.params.id);
   streams.stopCamera(req.params.id);
   saveCameras(next);
   deleteCameraPlacement(req.params.id);
   forgetStill(req.params.id);
+  // The access code goes with the camera: from the file just saved, and from
+  // the relay if one was holding it.
+  forgetPrinter(gone.id);
+  if (gone.type === 'bambu' && gone.relay) relayForget(gone);
   res.json({ ok: true });
 });
 
@@ -644,6 +686,7 @@ server.on('error', (err) => {
 function shutdown() {
   detection.stop();
   streams.stopAll();
+  stopPrinters();
   server.close(() => {
     closeDatabase();
     closeUsers();
