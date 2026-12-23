@@ -29,6 +29,9 @@ h264 even when the stream is H.265). RTSP must be enabled in the Reolink app.
 | `server/store.js` | JSON-file persistence in `data/` (gitignored) |
 | `server/cameras.js` | Camera types (`reolink`, `generic`), validation, stream URLs, browser-safe view |
 | `server/streams.js` | ffprobe/ffmpeg process manager |
+| `server/bambu.js` | Bambu Lab printer: camera address, checks, read-only print status (MQTT). No imports from the server, the relay runs it too |
+| `server/printers.js` | Print status for the page, Test connection, the conversation with a relay |
+| `scripts/bambu-relay.mjs` | Relay the owner runs on a home computer so the hosted site can see the printer over Tailscale |
 | `server/reolink.js` | Client for the Reolink camera HTTP API (SD card, zoom, snapshot, schedule) |
 | `server/card.js` | `/api/cameras/:id/card...` routes and the `data/card-cache/` clip cache |
 | `server/stills.js` | Small still picture per camera for the dashboard's side boxes, kept in `data/stills/` |
@@ -463,6 +466,59 @@ The building layout is a three.js scene (the owner asked for it to look 3D and
   camera lives in that building's outdoor area. Editing an outside camera
   preselects Outside, and there is no room field to fill in.
 
+## Bambu Lab printer camera (type `bambu`)
+
+Added Dec 2026 from the owner's request: Camera type lists **Bambu** and asks
+only for what a printer needs (IP, LAN access code, serial number, relay).
+User `bblp`, port 322 and path `/streaming/live/1` are fixed. The camera is
+`rtsps://` (H.264 1080p, no sound); print status is MQTT over TLS on 8883,
+topic `device/<serial>/report`.
+
+- **The access code is a password that also opens the printer's control and
+  file interfaces.** Never log it, never send it to a browser (`publicCamera`
+  sends `hasCode` only), never put it in a URL a browser sees. Never suggest
+  forwarding a port to the printer anywhere in the UI or help: `friendly()` in
+  `streams.js` has its own printer texts for that reason.
+- **It lives in exactly one place** (the owner was asked to approve this; see
+  Open decisions). Without a relay, in the camera's record in
+  `data/cameras.json`, like a Reolink password. With a relay, `handCodeToRelay`
+  in `index.js` sends it to the relay and deletes it before saving; the relay
+  keeps it in its own `data/bambu-relay.json`. Deleting the camera, or moving
+  it off a relay, tells the relay to forget it (`relayForget`).
+- **Read-only.** The only message ever published is "pushall" (send your
+  state). Do not add pause, stop, G-code or temperature commands.
+  `test/bambu.test.mjs` asserts the list of commands sent.
+- **Addresses:** a printer or relay may only be at a private or Tailscale
+  address (`addressKind` in `bambu.js`); a public one is refused with "Use the
+  printer's LAN IP; do not port-forward." Every other camera type keeps the
+  opposite rule in `guard.js`. With `restrictCameraHosts` on, only the admin
+  may add a printer (`/api/me` sends `canAddPrinter`; the option is hidden
+  otherwise), since the server then connects into its own private network.
+- **ffmpeg needs `-tls_verify 0` for the printer** (`trustArgs` in
+  `streams.js`): its certificate is signed by Bambu's own authority, and
+  ffmpeg 9 verifies by default and ends with a bare "I/O error". Only printer
+  streams get this; other `rtsps://` cameras are still verified.
+- **Relay** (`scripts/bambu-relay.mjs`, `npm run bambu-relay`): plain HTTP on
+  the computer's Tailscale address, port 8322. `GET /stream.ts` (ffmpeg copies
+  the camera to MPEG-TS; 401 when the printer refused the code, 404 when no
+  printer is set up, 503 when it cannot be reached, which is how the server
+  tells them apart), `GET /status.json`, `POST /test`, `PUT`/`DELETE /printer`.
+  It refuses to listen on, or answer, a public address. go2rtc is not used.
+- One stream only (`hdUrl` is null), a 30-second buffer instead of ten
+  minutes, and **no detection, alerts or archive** for this type
+  (`detection.js` skips it; the full view hides Detection area).
+- Print status is lazy: `printStatus` opens the connection the first time the
+  page asks and closes it two minutes after the last ask. A refused code is
+  retried only every 5 minutes so the printer is not hammered.
+- The dashboard line is `printText` in `app.js`; `/api/cameras` carries
+  `print: { link, gcode_state, mc_percent, mc_remaining_time, layer_num,
+  total_layer_num, subtask_name, print_error, ... }` (`summarize` picks these;
+  nothing else the printer reports is passed on).
+- **Not tried on a real printer yet.** Everything was verified against
+  `test/fake-bambu.mjs` (TLS RTSP with ffmpeg's test pattern, TLS MQTT). What
+  a real P2S does on a wrong serial number, and whether its camera allows two
+  connections at once, are guesses.
+
 ## Rules that must hold
 
 - **Never send camera passwords to the browser.** `publicCamera()` is the only
@@ -574,6 +630,15 @@ too old for `node:sqlite`). Caddy terminates HTTPS and proxies to
 - Record decisions and open questions below rather than only in chat.
 
 ## Open decisions / known issues
+
+- **Where the site runs:** `securecam.alkouri.com` resolved to 104.237.11.225
+  on Dec 22, 2026, not the droplet address in "Production" above. A network
+  handoff from Dec 20 (not in this repo) describes a VPS that is on Tailscale.
+  That section needs correcting by someone who knows the current setup.
+- **Printer, waiting on the owner:** approve where the access code is kept
+  (see the Bambu section); set up Tailscale on the home computer and run the
+  relay; then try a real print. A token-protected snapshot and status address
+  for the owner's other assistant ("Muse") to check prints is not built.
 
 - No recording, scheduled clips, or HTTPS yet. For remote access use a
   VPN (Tailscale/WireGuard) or an HTTPS reverse proxy; don't expose the port

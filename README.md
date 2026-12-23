@@ -115,6 +115,10 @@ email addresses. Camera passwords are not restricted.
 - **Other brands:** choose *Other* and paste the RTSP URL, e.g.
   `rtsp://user:pass@192.168.1.50:554/stream1`. The grid uses this stream when
   no lower-bandwidth variant is available.
+- **Bambu Lab printer:** choose *Bambu* and enter the printer's IP address and
+  LAN access code (and its serial number, for print status). On the printer,
+  turn on Settings → LAN Only → *LAN Only Liveview*; leave *LAN Only mode* off.
+  See "Bambu Lab printers" below when SecureCam is not on the printer's network.
 
 Use **Test connection** to check the settings before saving.
 
@@ -125,6 +129,40 @@ Reolink) and stops it again
 supports it; otherwise the server converts them to H.264, which uses more CPU.
 The full view also plays the camera's sound, with a button to turn it on or off;
 the grid is always silent.
+
+## Bambu Lab printers
+
+The *Bambu* camera type shows a printer's chamber camera (1080p H.264, no
+sound) and a line with what it is printing: state, percent, time left, layer.
+The user name (`bblp`), port (322) and path are the same on every printer, so
+only the address, the access code and the serial number are asked for.
+
+**Never forward a router port to the printer.** The access code also opens the
+printer's control and file interfaces. SecureCam only reads: the camera, and
+the status the printer reports. It has no pause, stop or other command.
+
+- **SecureCam on the printer's network:** leave *Relay address* blank. The
+  server pulls from the printer itself and the access code is stored in
+  `data/cameras.json`, like a camera password.
+- **SecureCam somewhere else (hosted):** run the relay on a computer that is on
+  the printer's network, with [Tailscale](https://tailscale.com) on both that
+  computer and the server:
+
+  ```
+  npm run bambu-relay
+  ```
+
+  It listens on that computer's Tailscale address only (port 8322) and prints
+  the address to type into *Relay address*. `--allow <server's Tailscale IP>`
+  makes it answer that one address only. The printer's address, access code and
+  serial number typed in the form are sent to the relay once and kept there in
+  `data/bambu-relay.json`; the server does not keep the access code. While the
+  relay's computer is off or asleep the camera shows as offline and comes back
+  by itself.
+
+The printer's local interfaces are not an official API and a firmware update
+can change them. All of this was built and tested against a simulated printer
+(`test/fake-bambu.mjs`); note the firmware version when something stops working.
 
 ## Test cameras
 
