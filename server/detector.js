@@ -7,6 +7,7 @@ import * as ort from 'onnxruntime-node';
 import sharp from 'sharp';
 import { DATA_DIR } from './store.js';
 import { isVehicle } from './parked.js';
+import { parkingView } from './parking-view.js';
 
 const MODEL_DIR = path.join(DATA_DIR, 'models');
 const MODELS = {
@@ -348,6 +349,10 @@ function surroundings([x, y, w, h], width, height) {
 // `weak: true` is a vehicle too unsure to record (only kind and bbox are set),
 // and `faceless: true` is a person whose face cannot be made out.
 export async function detect(buffer) {
+  return (await detectFrame(buffer)).detections;
+}
+
+export async function detectFrame(buffer) {
   const { detect: detector, reid, face, faceEmbed } = await loadModels();
   const { width: frameWidth, height: frameHeight } = await sharp(buffer).metadata();
   if (!frameWidth || !frameHeight) throw new Error('Could not read captured frame');
@@ -448,5 +453,5 @@ export async function detect(buffer) {
       ...frame,
     });
   }
-  return detections;
+  return { detections, viewAt: bbox => parkingView(resized, INPUT, meta.scale, bbox) };
 }

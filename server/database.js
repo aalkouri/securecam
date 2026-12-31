@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './store.js';
 import {
-  AWAY_MS, PARKED_AWAY_MS, PARKED_HITS, REMEMBER_MS, isVehicle, parkedFromHistory, passingWindow, unchangedBox,
+  PARKED_HITS, REMEMBER_MS, isVehicle, parkedFromHistory, passingWindow, unchangedBox,
 } from './parked.js';
 
 export const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
@@ -189,6 +189,8 @@ ensureColumn('objects', 'color', 'TEXT');
 ensureColumn('objects', 'vehicle_type', 'TEXT');
 // Last camera, box and parking decision, even when a repeat photo is suppressed.
 ensureColumn('objects', 'vehicle_place', 'TEXT');
+// 1 for a verified return, 0 for the same stay, NULL for older or uncertain visits.
+ensureColumn('sightings', 'visit_start', 'INTEGER');
 ensureColumn('objects', 'make', 'TEXT');
 ensureColumn('objects', 'model', 'TEXT');
 ensureColumn('objects', 'license_plate', 'TEXT');
@@ -1230,6 +1232,12 @@ export function deleteObject(id) {
   return { snapshots: candidates.filter((name) => !stillUsed.has(name)), clips };
 }
 
+export function markVehicleDeparted(ownerId, objectId, place) {
+  db.prepare(`UPDATE objects SET vehicle_place = ? WHERE owner_id = ? AND id = ?
+    AND json_extract(vehicle_place, '$.cameraId') = ?`)
+    .run(JSON.stringify(place), ownerId, objectId, place.cameraId);
+}
+
 export function updateObjectSignature(id, embedding, fingerprint, seenAt, place) {
   db.prepare(`UPDATE objects SET last_seen_at = ?,
               embedding = COALESCE(?, embedding),
@@ -1269,16 +1277,15 @@ export function listSightings({ ownerId, objectId, cameraId, kind, since = null,
   if (objectId) { where.push('s.object_id = ?'); args.push(objectId); }
   // The list of everything shows one picture per visit: a new object's first
   // pictures are taken seconds apart and would otherwise fill it with copies.
-  // Apply the longer parked grace period to old photos in Recent sightings
-  // too. Keep the original time window for searches in Recordings.
+  // Prefer explicit visit boundaries. Only the immediately following picture
+  // can supersede this one. A later stay must never hide an earlier visit.
   else if (!everyPicture) {
-    const parkedVisit = since || until ? '' : `OR (
-      n.seen_at < strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+${PARKED_AWAY_MS / 1000} seconds')
-      AND same_parked_box(o.kind, s.bbox, n.bbox))`;
-    where.push(`NOT EXISTS (SELECT 1 FROM sightings n WHERE n.object_id = s.object_id
-      AND n.camera_id = s.camera_id AND n.seen_at > s.seen_at
-      AND (n.seen_at <= strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+${AWAY_MS / 1000} seconds')
-        ${parkedVisit}))`);
+    const sameVisit = `n.seen_at <= strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+10 minutes')`;
+    const collapse = since || until ? sameVisit : `COALESCE(n.visit_start = 0, ${sameVisit} OR (
+      n.seen_at < strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+30 minutes')
+      AND same_parked_box(o.kind, s.bbox, n.bbox)))`;
+    where.push(`NOT COALESCE((SELECT ${collapse} FROM sightings n WHERE n.object_id = s.object_id
+      AND n.camera_id = s.camera_id AND n.seen_at > s.seen_at ORDER BY n.seen_at LIMIT 1), 0)`);
   }
   if (cameraId) { where.push('s.camera_id = ?'); args.push(cameraId); }
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
@@ -1301,13 +1308,15 @@ export function listLastSeen(cameraId, now, intervalMs) {
     FROM sightings s JOIN objects o ON o.id = s.object_id
     WHERE s.id IN (SELECT MAX(id) FROM sightings WHERE camera_id = ? GROUP BY object_id)
       AND o.kind NOT IN ('person', 'cat', 'dog')
-      AND o.last_seen_at > CASE WHEN o.sightings >= ? THEN ? ELSE ? END
+      AND (o.last_seen_at > CASE WHEN o.sightings >= ? THEN ? ELSE ? END
+        OR json_extract(o.vehicle_place, '$.parked') = 1)
     ORDER BY o.last_seen_at DESC`)
     .all(cameraId, MIN_SIGHTINGS, new Date(now - REMEMBER_MS).toISOString(),
       new Date(now - passingWindow(intervalMs)).toISOString())
     .flatMap((row) => {
       const place = json(row.vehicle_place, null);
       if (place && place.cameraId !== cameraId) return [];
+      if (place?.departedAt && now - place.departedAt >= REMEMBER_MS) return [];
       const bbox = place?.bbox ?? json(row.bbox, []);
       const parked = place?.parked ?? (row.sightings >= PARKED_HITS
         && parkedFromHistory(history.all(row.object_id, cameraId).map(s => ({
@@ -1315,28 +1324,30 @@ export function listLastSeen(cameraId, now, intervalMs) {
         })), bbox, intervalMs));
       const seenAt = Date.parse(row.last_seen_at);
       if (!parked && now - seenAt >= passingWindow(intervalMs)) return [];
-      return [{ objectId: row.object_id, bbox, embedding: json(row.embedding, null), seenAt, parked }];
+      return [{ objectId: row.object_id, bbox, embedding: json(row.embedding, null), seenAt, parked,
+        grid: place?.grid, departedAt: place?.departedAt }];
     });
 }
 
 // Build the first MIN_SIGHTINGS sightings quickly (so a newly parked car is
 // visible and nameable), then stop recording while it stays in view. A later
 // arrival is a new sighting. The gap guards against brief detection flicker.
-export function recordSighting({ object, camera, confidence, bbox, snapshot, seenAt, sightingGapMs, alertCooldownMs, wasPresent, zoneName = null, zoneColor = null }) {
+export function recordSighting({ object, camera, confidence, bbox, snapshot, seenAt, sightingGapMs, alertCooldownMs, wasPresent, returned = false, zoneName = null, zoneColor = null }) {
   const current = db.prepare('SELECT sightings, archived FROM objects WHERE id = ?').get(object.id);
   const count = current.sightings;
   const buildingUp = count < MIN_SIGHTINGS && !object.faceless;
   const last = db.prepare(`SELECT seen_at FROM sightings WHERE object_id = ? AND camera_id = ? ORDER BY seen_at DESC LIMIT 1`)
     .get(object.id, camera.id);
   const recent = last && (Date.parse(seenAt) - Date.parse(last.seen_at)) < sightingGapMs;
-  if (!buildingUp && (wasPresent || recent)) {
+  if (!buildingUp && (wasPresent || (recent && !returned))) {
     db.prepare('UPDATE objects SET last_seen_at = ? WHERE id = ?').run(seenAt, object.id);
     return { sighting: null, alert: null };
   }
 
-  const result = db.prepare(`INSERT INTO sightings(object_id, camera_id, camera_name, seen_at, confidence, bbox, snapshot)
-                             VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(object.id, camera.id, camera.name, seenAt, confidence, JSON.stringify(bbox), snapshot);
+  const visitStart = returned ? 1 : wasPresent && isVehicle(object.kind) ? 0 : null;
+  const result = db.prepare(`INSERT INTO sightings(object_id, camera_id, camera_name, seen_at, confidence, bbox, snapshot, visit_start)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(object.id, camera.id, camera.name, seenAt, confidence, JSON.stringify(bbox), snapshot, visitStart);
   const sightingId = Number(result.lastInsertRowid);
   db.prepare('UPDATE objects SET sightings = sightings + 1, last_seen_at = ? WHERE id = ?').run(seenAt, object.id);
 

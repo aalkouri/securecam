@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, beforeEach, mock, test } from 'node:test';
+import { parkingView } from '../server/parking-view.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'securecam-parked-'));
 process.env.SECURECAM_DATA = dir;
@@ -87,12 +88,12 @@ test('a different car taking the place is a new vehicle', async () => {
   assert.deepEqual(records(), { sightings: 6, vehicles: 2 });
 });
 
-test('a car that comes back hours later is recorded again, as the same vehicle', async () => {
+test('a gap of hours does not establish that a vehicle left', async () => {
   const car = look();
   for (let i = 0; i < 10; i += 1) await scan(seen(at(200), view(car)));
   minutes(180);
   for (let i = 0; i < 10; i += 1) await scan(seen(at(200), view(car)));
-  assert.deepEqual(records(), { sightings: 4, vehicles: 1 });
+  assert.deepEqual(records(), { sightings: 3, vehicles: 1 });
 });
 
 test('a server restart does not make parked cars arrive again', async () => {
@@ -222,14 +223,97 @@ test('a parked car missed for 17 minutes does not alert again or duplicate its c
   assert.equal(db.listSightings({ ownerId: 1, since: new Date(now - 3600000) }).length, 2);
   minutes(180);
   await scan(parked());
-  assert.equal(db.listSightings({ ownerId: 1, cameraId: camera.id }).length, 2);
+  assert.equal(db.listSightings({ ownerId: 1, cameraId: camera.id }).length, 1);
 });
 
-test('a car returning after 17 minutes in a shifted position is a new visit', async () => {
+test('a shifted detection after 17 minutes does not establish a departure', async () => {
   const car = look();
   for (let i = 0; i < 3; i++) await scan(seen([150, 100, 120, 70], view(car, 0.3)));
   minutes(17);
   await scan(seen([175, 100, 120, 70], view(car, 0.3)));
+  assert.deepEqual(records(), { sightings: 3, vehicles: 1 });
+  assert.equal(db.listSightings({ ownerId: 1, cameraId: camera.id }).length, 1);
+});
+
+// A contrasting horizontal band for the car, vertical paving stripes behind it.
+const bay = [0, 0, 120, 80];
+function picture(mode) {
+  const rgb = Buffer.alloc(120 * 80 * 3);
+  for (let y = 0; y < 80; y++) {
+    for (let x = 0; x < 120; x++) {
+      const at = (y * 120 + x) * 3;
+      const band = y >= 30 && y < 70;
+      const v = mode === 'empty' ? (x < 60 ? 110 : 70) : (band ? 160 : 40);
+      const pixel = mode === 'dark' ? [3, 3, 3]
+        : mode === 'red' && band ? [185, 15, 25] : [v, v, v];
+      rgb.set(pixel, at);
+    }
+  }
+  return parkingView(rgb, 120, 1, bay);
+}
+const full = picture('car');
+const empty = picture('empty');
+const red = picture('red');
+const dark = picture('dark');
+async function frames(n, view, ...items) {
+  for (let i = 0; i < n; i++) {
+    now += 4000;
+    await loop.saveAll(camera, items, now, () => view);
+  }
+}
+async function parkAndName() {
+  await frames(3, full, seen(bay, direction(1)));
+  const [{ objectId }] = db.listSightings({ ownerId: 1 });
+  db.renameObject(objectId, 'Known vehicle');
+}
+
+test('no return after days offline, restart, darkness, weak detections or occlusion', async () => {
+  await parkAndName();
+  minutes(5 * 24 * 60);
+  loop = new DetectionLoop();
+  await frames(20, full);
+  await frames(20, dark);
+  await frames(20, empty, { kind: 'car', bbox: bay, weak: true });
+  await frames(20, empty, { ...seen(bay, direction(0), 'person'), faceless: true });
+  await frames(7, empty);
+  minutes(60);
+  await frames(7, empty);
+  await frames(3, full, seen(bay, direction(1)));
+  assert.equal(records().sightings, 3);
+  assert.deepEqual(db.listAlerts({ ownerId: 1 }).map(a => a.repeats), [1]);
+});
+
+test('seeing the bay clear and the car return registers one new visit across restarts', async () => {
+  await parkAndName();
+  minutes(8);
+  loop = new DetectionLoop();
+  await frames(15, empty);
+  loop = new DetectionLoop();
+  await frames(4, full, seen(bay, direction(1)));
   assert.deepEqual(records(), { sightings: 4, vehicles: 1 });
-  assert.equal(db.listSightings({ ownerId: 1, cameraId: camera.id }).length, 2);
+  assert.equal(db.listSightings({ ownerId: 1 }).length, 2);
+  assert.deepEqual(db.listAlerts({ ownerId: 1 }).map(a => a.repeats), [2]);
+});
+
+test('a different occupant of a cleared bay gets a separate record', async () => {
+  await parkAndName();
+  await frames(15, empty);
+  await frames(3, red, seen(bay, direction(0)));
+  assert.deepEqual(records(), { sightings: 6, vehicles: 2 });
+});
+
+test('a distinctive vehicle edging forward stays one record despite a changed view', async () => {
+  await frames(3, red, seen([200, 44, 100, 47], direction(1)));
+  minutes(0.25);
+  await frames(3, red, seen([256, 37, 90, 40], direction(0.38)));
+  assert.deepEqual(records(), { sightings: 3, vehicles: 1 });
+  assert.equal(db.listAlerts({ ownerId: 1 }).length, 1);
+});
+
+test('matching paint cannot absorb a neighbouring car visible at the same time', async () => {
+  const a = seen([200, 44, 100, 47], direction(1));
+  const b = seen([256, 37, 90, 40], direction(0.38));
+  await frames(3, red, a);
+  await frames(3, red, b, a);
+  assert.deepEqual(records(), { sightings: 6, vehicles: 2 });
 });

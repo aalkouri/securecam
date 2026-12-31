@@ -5,12 +5,12 @@ import sharp from 'sharp';
 import path from 'node:path';
 import { getCameras } from './store.js';
 import { gridUrl, isTest, mediaClipPath } from './cameras.js';
-import { detect, facesInStill, loadModels, modelStatus } from './detector.js';
+import { detect, detectFrame, facesInStill, loadModels, modelStatus } from './detector.js';
 import { hasCardAccess, snapshot as cameraStill } from './reolink.js';
 import {
   MIN_SIGHTINGS, getSetting, setSetting, findMatch, findReviewCandidate,
   getObject, getFacelessObject, listLastSeen, createObject, updateObjectSignature, recordSighting, saveSnapshot,
-  removeSnapshotIfUnreferenced, setAlertClip, counts, listZones,
+  removeSnapshotIfUnreferenced, setAlertClip, counts, listZones, markVehicleDeparted,
 } from './database.js';
 import { ParkedVehicles, isVehicle, CONTINUOUS_MS } from './parked.js';
 import { Visitors } from './visitors.js';
@@ -226,7 +226,8 @@ export class DetectionLoop {
       this.frameAt.set(camera.id, frame.at);
       const job = this.line.then(async () => {
         this.processed += 1;
-        await this.saveAll(camera, await detect(frame.jpeg), frame.at);
+        const { detections, viewAt } = await detectFrame(frame.jpeg);
+        await this.saveAll(camera, detections, frame.at, viewAt);
       });
       this.line = job.catch(() => {});
       await job;
@@ -236,12 +237,13 @@ export class DetectionLoop {
   }
 
   // Store everything found in one frame of one camera.
-  async saveAll(camera, found, now = Date.now()) {
+  async saveAll(camera, found, now = Date.now(), viewAt = null) {
     const last = this.present.get(camera.id);
     const before = last && now - last.at <= CONTINUOUS_MS ? last.ids : new Set();
     const present = new Set();
     this.present.set(camera.id, { at: now, ids: present });
-    this.parked.beginScan(camera.id, now, this.intervalMs);
+    const interval = this.intervalMs;
+    this.parked.beginScan(camera.id, now, interval, found);
     const people = [];
     for (const item of found) {
       if (item.weak) {
@@ -256,8 +258,11 @@ export class DetectionLoop {
       if (item.faceless) people.push(item);
       if (item.faceless && now - (this.recognisedAt.get(camera.id) ?? -Infinity) < RECOGNISED_MS) continue;
       this.detections += 1;
+      if (viewAt && isVehicle(item.kind)) item.view = viewAt(item.bbox);
       await this.save(camera, item, now, before, present);
     }
+    this.parked.checkVacancies(camera.id, found, now, interval, viewAt, (objectId, place) =>
+      markVehicleDeparted(camera.ownerId ?? 1, objectId, place));
     if (people.length) {
       this.people.set(camera.id, {
         at: Date.now(),
@@ -345,8 +350,12 @@ export class DetectionLoop {
         : null);
     const wasPresent = standing ? spot.stayed : before.has(object.id);
     present.add(object.id);
-    const place = isVehicle(item.kind) && this.parked.remember(camera.id, object.id, item, now);
-    if (match) updateObjectSignature(object.id, item.embedding, item.fingerprint, seenAt, place);
+    const place = isVehicle(item.kind) && this.parked.remember(camera.id, object.id, item, now, spot?.moved);
+    // Do not replace a parked car's signature while a possible replacement
+    // is still being evaluated.
+    if (match && (!isVehicle(item.kind) || place)) {
+      updateObjectSignature(object.id, item.embedding, item.fingerprint, seenAt, place);
+    }
 
     const snapshot = saveSnapshot(item.snapshot);
     // Zone crossing: if this detection lands inside a zone whose trigger
@@ -371,6 +380,7 @@ export class DetectionLoop {
       sightingGapMs: getSetting('detection.sightingGapMs', 60_000),
       alertCooldownMs: getSetting('detection.alertCooldownMs', 300_000),
       wasPresent,
+      returned: Boolean(standing && !spot.stayed),
       zoneName: zone ? zone.name : null,
       zoneColor: zone ? zone.color : null,
     });

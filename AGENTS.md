@@ -283,7 +283,19 @@ the place was out of view for 2 minutes, look like nothing seen there before.
 Looks are compared with `outline()` in `detector.js` (edges, no colour or
 brightness): it keeps 73% of true pairs at 1% false ones, the re-ID model 31%.
 Very unsure detections (0.15-0.35, `weak`) are never recorded, but show that a
-parked vehicle is still there. Remembered for 72 hours, also across restarts.
+parked vehicle is still there.
+
+**A parked visit has no timeout.** To recognise a departure, compare a 12x8
+grid of colour averages in the vehicle box against the same area of later
+frames (`server/parking-view.js`). Five or more unobstructed, changed and
+stable views spanning at least 45 seconds establish a vacancy. Darkness,
+missed scans and outages alone cannot. The reference grid and departure
+time stay server-side in `objects.vehicle_place` across restarts. The 72-hour
+expiry starts only after a departure. A quick exit and return or one entirely
+off camera may therefore be missed. A returning vehicle must match by looks.
+Nearby movement within 30 seconds can also match by distinctive paint layout
+and brightness pattern when size and shape agree and the two are never seen
+side by side. Neutral vehicles do not use this extra comparison.
 Moving the camera or zooming resets all places. A parked car seen in the last 3 minutes
 close by (overlap 0.3 with a similar look, or 0.45 without: a pole may cut
 across it) that is not in the picture has just moved: an SUV pulling forward
@@ -296,12 +308,11 @@ owner's cameras every false "car" (a recycling bin, blurs, a row of bins as a
 bus) was 0.46 or less, the real ones 0.48 and up; 791 car records were made in
 24 hours before this. Less sure pictures still count for a known vehicle.
 
-**Recent sightings shows one picture per visit**: a new object's first three
-sightings are recorded seconds apart (so it can be named soon), and the list
-hides a sighting when the same object was seen again by that camera within 10
-minutes. A parked vehicle that reappears in almost exactly the same spot
-(box overlap at least 0.8) gets 30 minutes because of night detection gaps.
-This applies to arrival alerts and to existing pictures in Recent sightings.
+**Recent sightings shows one picture per visit.** `sightings.visit_start`
+marks a confirmed return (1) or continuation (0). For older or uncertain
+pictures (NULL) the list groups sightings on the same camera within 10
+minutes, or 30 minutes for nearly identical vehicle boxes (overlap 0.8).
+Those display rules do not trigger alerts.
 Recordings searches keep the 10-minute window. An object's own history
 (`objectId`) still has every picture.
 
