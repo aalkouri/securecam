@@ -241,7 +241,7 @@ export class DetectionLoop {
     const before = last && now - last.at <= CONTINUOUS_MS ? last.ids : new Set();
     const present = new Set();
     this.present.set(camera.id, { at: now, ids: present });
-    this.parked.beginScan(camera.id, now);
+    this.parked.beginScan(camera.id, now, this.intervalMs);
     const people = [];
     for (const item of found) {
       if (item.weak) {
@@ -343,10 +343,10 @@ export class DetectionLoop {
       : createObject(owner, item.kind, item.embedding, item.fingerprint, candidate
         ? { objectId: candidate.object.id, score: candidate.score }
         : null);
-    if (match) updateObjectSignature(object.id, item.embedding, item.fingerprint, seenAt);
     const wasPresent = standing ? spot.stayed : before.has(object.id);
     present.add(object.id);
-    if (isVehicle(item.kind)) this.parked.remember(camera.id, object.id, item, now);
+    const place = isVehicle(item.kind) && this.parked.remember(camera.id, object.id, item, now);
+    if (match) updateObjectSignature(object.id, item.embedding, item.fingerprint, seenAt, place);
 
     const snapshot = saveSnapshot(item.snapshot);
     // Zone crossing: if this detection lands inside a zone whose trigger

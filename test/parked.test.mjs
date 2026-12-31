@@ -42,6 +42,7 @@ let camera;
 let loop;
 let now = Date.parse('2026-12-19T08:00:00Z');
 beforeEach((t) => {
+  db.deleteOwnerData(1); // keep appearance matches within this test
   camera = { id: `cam-${t.name}`, name: 'Street', ownerId: 1, type: 'generic', url: 'test://demo' };
   loop = new DetectionLoop();
 });
@@ -144,4 +145,91 @@ test('an unsure blur never becomes a vehicle of its own', async () => {
   const blur = () => ({ ...seen([45, 70, 18, 19], look()), confidence: 0.4 });
   for (let i = 0; i < 20; i += 1) await scan(blur());
   assert.equal(records().vehicles, 0);
+});
+
+// Synthetic unit vectors with controlled similarity to the first one.
+const direction = (score, axis = 1) => {
+  const v = Array(32).fill(0);
+  v[0] = score;
+  v[axis] = Math.sqrt(1 - score ** 2);
+  return v;
+};
+
+test('passing cars cannot build a parked record from overlapping trips', async () => {
+  await scan({ ...seen([130, 50, 135, 49], direction(1)), outline: direction(1) });
+  minutes(56);
+  await scan({ ...seen([120, 55, 112, 46], direction(0.73)), outline: direction(0.34) });
+  minutes(0.85);
+  await scan(seen([163, 52, 128, 53], direction(0.52, 2)));
+  assert.deepEqual(records(), { sightings: 0, vehicles: 0 });
+  assert.equal(db.listAlerts({ ownerId: 1 }).some(a => a.cameraId === camera.id), false);
+});
+
+test('a single passing box cannot pull a different nearby car into its record', async () => {
+  await scan(seen([100, 60, 120, 50], direction(1)));
+  await scan(seen([137, 60, 120, 50], direction(0)));
+  await scan(seen([137, 60, 120, 50], direction(0)));
+  assert.equal(records().sightings, 0);
+});
+
+test('three separate visits are not evidence of parking, even after restart', async () => {
+  const box = [410, 30, 80, 40];
+  for (let i = 0; i < 3; i++) {
+    minutes(5);
+    await scan(seen(box, direction(1)));
+  }
+  assert.equal(records().sightings, 3);
+  assert.deepEqual(loop.parked.standing(camera.id, now), []);
+  loop = new DetectionLoop();
+  await scan(seen(box, direction(0)));
+  assert.deepEqual(loop.parked.standing(camera.id, now), []);
+});
+
+test('old records need a run of pictures in the same spot to restore parking', () => {
+  const saved = (x, seconds) => {
+    const object = db.createObject(1, 'car', view(look()), null);
+    for (const offset of seconds) {
+      db.recordSighting({ object, camera, confidence: 0.7, bbox: at(x), snapshot: 'old.jpg',
+        seenAt: new Date(now + offset * 1000).toISOString(), sightingGapMs: 0,
+        alertCooldownMs: 3600000, wasPresent: false });
+    }
+    return object.id;
+  };
+  const parked = saved(30, [0, 19, 31, 1050]);
+  saved(300, [0, 995, 1050]);
+  loop.parked.beginScan(camera.id, now + 1100000);
+  assert.deepEqual(loop.parked.standing(camera.id, now + 1100000), [parked]);
+});
+
+test('a parked car missed for 17 minutes does not alert again or duplicate its card', async () => {
+  const car = look();
+  const parked = () => seen(at(150), view(car, 0.4));
+  for (let i = 0; i < 3; i++) await scan(parked());
+  const [{ objectId }] = db.listSightings({ ownerId: 1, cameraId: camera.id });
+  db.renameObject(objectId, 'Parked car');
+  minutes(17);
+  await scan(parked());
+  assert.equal(records().sightings, 3);
+  const alerts = db.listAlerts({ ownerId: 1 }).filter(a => a.cameraId === camera.id);
+  assert.deepEqual(alerts.map(a => a.repeats), [1]);
+
+  // An older installation already saved the extra picture. Keep it in detail.
+  db.recordSighting({ object: db.getObject(objectId), camera, confidence: 0.4,
+    bbox: at(150), snapshot: 'extra.jpg', seenAt: new Date(now).toISOString(),
+    sightingGapMs: 0, alertCooldownMs: 3600000, wasPresent: false });
+  assert.equal(db.listSightings({ ownerId: 1, cameraId: camera.id }).length, 1);
+  assert.equal(db.listSightings({ ownerId: 1, objectId }).length, 4);
+  assert.equal(db.listSightings({ ownerId: 1, since: new Date(now - 3600000) }).length, 2);
+  minutes(180);
+  await scan(parked());
+  assert.equal(db.listSightings({ ownerId: 1, cameraId: camera.id }).length, 2);
+});
+
+test('a car returning after 17 minutes in a shifted position is a new visit', async () => {
+  const car = look();
+  for (let i = 0; i < 3; i++) await scan(seen([150, 100, 120, 70], view(car, 0.3)));
+  minutes(17);
+  await scan(seen([175, 100, 120, 70], view(car, 0.3)));
+  assert.deepEqual(records(), { sightings: 4, vehicles: 1 });
+  assert.equal(db.listSightings({ ownerId: 1, cameraId: camera.id }).length, 2);
 });

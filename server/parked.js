@@ -26,7 +26,7 @@ const MAX_BOXES = 6;
 const NEW_BOX = 0.8;
 const MAX_LOOKS = 8; // by day, at night, in infrared, in headlights...
 // Seen this many times in one place, a vehicle counts as parked.
-const PARKED_HITS = 3;
+export const PARKED_HITS = 3;
 // Nothing but pictures of something else for this long, and another one took its
 // place. A car waiting with its headlights on can change the look for 40 seconds.
 const STRANGERS = 5;
@@ -35,10 +35,15 @@ const STRANGER_MS = 60 * 1000;
 export const CONTINUOUS_MS = 2 * 60 * 1000;
 // Missed for less than this, it never left: detection skips parked cars for a
 // while at night or behind passing traffic.
-const AWAY_MS = 10 * 60 * 1000;
+export const AWAY_MS = 10 * 60 * 1000;
+// A dim parked vehicle can disappear from detection for over a quarter hour.
+// Give it longer only if it reappears almost pixel-for-pixel in place.
+export const PARKED_AWAY_MS = 30 * 60 * 1000;
 // Back in its place after longer, it is the same vehicle returning.
 export const REMEMBER_MS = 72 * 60 * 60 * 1000;
-const PASSING_MS = 60 * 60 * 1000;
+// Until we have a parked vehicle, the street is not a parking spot. Allow
+// for a slow scan interval, but never carry a passing box for minutes.
+export const passingWindow = (intervalMs = 4000) => Math.max(JUST_SEEN_MS, intervalMs * 1.25);
 // A car pulling into its space stops in a slightly different place each time.
 // One seen moments ago, close by and as large, is the same car that moved on:
 // on the owner's camera an SUV moved forward behind a pole (overlap 0.52) and
@@ -69,6 +74,15 @@ function overlap(a, b) {
 
 const agrees = (spot, bbox) => Math.max(...spot.boxes.map((box) => samePlace(box, bbox)));
 
+export const unchangedBox = (a, b) => overlap(a, b).score >= NEW_BOX;
+
+// Older databases have only the pictures, not the tracker's state. Three
+// visits spread over an evening do not prove anything stood here.
+export function parkedFromHistory(pictures, latest, intervalMs) {
+  return pictures.length >= PARKED_HITS && pictures.every(({ bbox, seenAt }, i) =>
+    samePlace(latest, bbox) && (!i || seenAt - pictures[i - 1].seenAt < passingWindow(intervalMs)));
+}
+
 // Both descriptions are stored normalised. Null when they cannot be compared.
 function similar(a, b, threshold) {
   if (!a || !b || a.length !== b.length) return null;
@@ -78,7 +92,7 @@ function similar(a, b, threshold) {
 }
 
 // Like any of the ways it has looked before? With nothing to compare (right
-// after a restart there are no outlines yet) only the place counts.
+// after a restart there are no outlines yet) trust only confirmed parking.
 function looksKnown(spot, item, now) {
   const just = now - spot.seenAt <= JUST_SEEN_MS && spot.hits < PARKED_HITS;
   let compared = false;
@@ -88,7 +102,7 @@ function looksKnown(spot, item, now) {
     if (outline || whole) return true;
     if (outline !== null || (whole !== null && !item.outline)) compared = true;
   }
-  return !compared;
+  return !compared && spot.hits >= PARKED_HITS;
 }
 
 // At least a little like one of the ways it looked; nothing to compare is no.
@@ -105,11 +119,11 @@ export class ParkedVehicles {
     this.cameras = new Map(); // camera id -> { scan, spots }
   }
 
-  beginScan(cameraId, now) {
+  beginScan(cameraId, now, intervalMs) {
     let camera = this.cameras.get(cameraId);
     if (!camera) {
       camera = { scan: 0, spots: [] };
-      for (const { parked, embedding, bbox, ...spot } of this.recall(cameraId, now)) {
+      for (const { parked, embedding, bbox, ...spot } of this.recall(cameraId, now, intervalMs)) {
         // An older vehicle in the same place has since made room for this one.
         if (camera.spots.some((other) => agrees(other, bbox))) continue;
         camera.spots.push({ ...spot, boxes: [bbox], looks: [{ embedding }], hits: parked ? PARKED_HITS : 1, scan: -Infinity, strangers: 0 });
@@ -119,7 +133,7 @@ export class ParkedVehicles {
     camera.scan += 1;
     // Passing traffic is forgotten soon, parked vehicles later.
     camera.spots = camera.spots.filter((spot) => now - spot.seenAt
-      < (spot.hits >= PARKED_HITS ? REMEMBER_MS : PASSING_MS));
+      < (spot.hits >= PARKED_HITS ? REMEMBER_MS : passingWindow(intervalMs)));
   }
 
   nearest(cameraId, bbox) {
@@ -162,7 +176,8 @@ export class ParkedVehicles {
     } else Object.assign(spot, { strangers: 1, strangerScan: scan, strangeSince: now });
     if (spot.strangers >= STRANGERS && now - spot.strangeSince >= STRANGER_MS) return null;
     // It came back, but that is only recorded once it has been recognised.
-    if (away >= AWAY_MS) spot.returned = true;
+    const stationary = parked && spot.boxes.some(box => unchangedBox(box, item.bbox));
+    if (away >= (stationary ? PARKED_AWAY_MS : AWAY_MS)) spot.returned = true;
     const stayed = !spot.returned || spot.strangers > 0;
     if (!spot.strangers) spot.returned = false;
     return { objectId: spot.objectId, stayed };
@@ -174,7 +189,7 @@ export class ParkedVehicles {
     const camera = this.cameras.get(cameraId);
     let best = null;
     for (const spot of camera.spots) {
-      if (spot.scan === camera.scan || now - spot.seenAt > MOVED_MS) continue;
+      if (spot.hits < PARKED_HITS || spot.scan === camera.scan || now - spot.seenAt > MOVED_MS) continue;
       for (const box of spot.boxes) {
         const { score } = overlap(box, item.bbox);
         const [small, large] = [box[2] * box[3], item.bbox[2] * item.bbox[3]].sort((x, y) => x - y);
@@ -200,7 +215,7 @@ export class ParkedVehicles {
     if (spot.scan !== camera.scan) spot.hits += 1;
     Object.assign(spot, { scan: camera.scan, seenAt: now });
     if (spot.strangers) return; // not sure yet that this is the same vehicle
-    if (recognised && !spot.boxes.some((box) => overlap(box, item.bbox).score >= NEW_BOX)) {
+    if (recognised && !spot.boxes.some((box) => unchangedBox(box, item.bbox))) {
       spot.boxes = [...spot.boxes, item.bbox];
       if (spot.boxes.length > MAX_BOXES) spot.boxes.splice(1, 1); // the first one stays
     }
@@ -209,5 +224,6 @@ export class ParkedVehicles {
     const same = (l) => similar(l.outline, look.outline, SAME_OUTLINE)
       ?? (!look.outline && similar(l.embedding, look.embedding, SAME_LOOK));
     if (!spot.looks.some(same)) spot.looks = [look, ...spot.looks].slice(0, MAX_LOOKS);
+    return { cameraId, bbox: item.bbox, parked: spot.hits >= PARKED_HITS };
   }
 }

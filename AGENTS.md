@@ -265,7 +265,16 @@ checked only once in 23s and people walked past unseen. The picture is fitted to
 the model's square with grey bars. Don't stretch it: that found people in less
 than half as many frames.
 
-**Parked vehicles are recognised by place, not looks** (`server/parked.js`). The
+**Parking requires three nearby detections in separate scans** (`server/parked.js`).
+Until then each match needs visual support. The tentative position expires
+after 30 seconds (or 1.25 scan intervals if longer). After that only normal
+re-identification can link visits. A vehicle passing through the same stretch
+of road an hour later was being mistaken for one that stood there all along.
+`objects.vehicle_place` remembers the camera, box and parking decision across
+restarts. For older rows, check the timing and position of the first three
+pictures on that camera. The total sighting count alone cannot prove parking.
+
+**Confirmed parked vehicles are recognised by place**. The
 owner was shown one parked car as dozens of objects. Measured on real night
 footage, two pictures of one parked car score 0.54 on the re-ID model (median),
 two different cars 0.35, so looks cannot decide. A vehicle where one is parked is
@@ -275,7 +284,7 @@ Looks are compared with `outline()` in `detector.js` (edges, no colour or
 brightness): it keeps 73% of true pairs at 1% false ones, the re-ID model 31%.
 Very unsure detections (0.15-0.35, `weak`) are never recorded, but show that a
 parked vehicle is still there. Remembered for 72 hours, also across restarts.
-Moving the camera or zooming resets all places. A car seen in the last 3 minutes
+Moving the camera or zooming resets all places. A parked car seen in the last 3 minutes
 close by (overlap 0.3 with a similar look, or 0.45 without: a pole may cut
 across it) that is not in the picture has just moved: an SUV pulling forward
 into its space was filed as two cars. Known limit: the same car parked somewhere
@@ -290,7 +299,11 @@ bus) was 0.46 or less, the real ones 0.48 and up; 791 car records were made in
 **Recent sightings shows one picture per visit**: a new object's first three
 sightings are recorded seconds apart (so it can be named soon), and the list
 hides a sighting when the same object was seen again by that camera within 10
-minutes. An object's own history (`objectId`) still has every picture.
+minutes. A parked vehicle that reappears in almost exactly the same spot
+(box overlap at least 0.8) gets 30 minutes because of night detection gaps.
+This applies to arrival alerts and to existing pictures in Recent sightings.
+Recordings searches keep the 10-minute window. An object's own history
+(`objectId`) still has every picture.
 
 **Faces come from the camera's 4K still, not the small picture.** The point of
 detection, in the owner's words: name people, and be alerted when a named person

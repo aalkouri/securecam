@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './store.js';
-import { REMEMBER_MS } from './parked.js';
+import {
+  AWAY_MS, PARKED_AWAY_MS, PARKED_HITS, REMEMBER_MS, isVehicle, parkedFromHistory, passingWindow, unchangedBox,
+} from './parked.js';
 
 export const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
 // Nothing is shown in the UI (and no alert is raised) until an object has been
@@ -185,6 +187,8 @@ ensureColumn('objects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('objects', 'faceless', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('objects', 'color', 'TEXT');
 ensureColumn('objects', 'vehicle_type', 'TEXT');
+// Last camera, box and parking decision, even when a repeat photo is suppressed.
+ensureColumn('objects', 'vehicle_place', 'TEXT');
 ensureColumn('objects', 'make', 'TEXT');
 ensureColumn('objects', 'model', 'TEXT');
 ensureColumn('objects', 'license_plate', 'TEXT');
@@ -1223,11 +1227,13 @@ export function deleteObject(id) {
   return { snapshots: candidates.filter((name) => !stillUsed.has(name)), clips };
 }
 
-export function updateObjectSignature(id, embedding, fingerprint, seenAt) {
+export function updateObjectSignature(id, embedding, fingerprint, seenAt, place) {
   db.prepare(`UPDATE objects SET last_seen_at = ?,
               embedding = COALESCE(?, embedding),
-              fingerprint = COALESCE(?, fingerprint) WHERE id = ?`)
-    .run(seenAt, embedding ? JSON.stringify(embedding) : null, fingerprint || null, id);
+              fingerprint = COALESCE(?, fingerprint),
+              vehicle_place = COALESCE(?, vehicle_place) WHERE id = ?`)
+    .run(seenAt, embedding ? JSON.stringify(embedding) : null, fingerprint || null,
+      place ? JSON.stringify(place) : null, id);
 }
 
 function sightingRow(row) {
@@ -1251,7 +1257,8 @@ function sightingRow(row) {
 const SIGHTING_SELECT = `SELECT s.*, o.name, o.identifier, o.kind, o.archived FROM sightings s
                          JOIN objects o ON o.id = s.object_id`;
 
-const VISIT_MINUTES = 10;
+db.function('same_parked_box', { deterministic: true }, (kind, a, b) =>
+  Number(isVehicle(kind) && unchangedBox(json(a, null) || [], json(b, null) || [])));
 
 export function listSightings({ ownerId, objectId, cameraId, kind, since = null, until = null, limit = 60, everyPicture = false } = {}) {
   const where = ['o.owner_id = ?', LISTED];
@@ -1259,10 +1266,16 @@ export function listSightings({ ownerId, objectId, cameraId, kind, since = null,
   if (objectId) { where.push('s.object_id = ?'); args.push(objectId); }
   // The list of everything shows one picture per visit: a new object's first
   // pictures are taken seconds apart and would otherwise fill it with copies.
+  // Apply the longer parked grace period to old photos in Recent sightings
+  // too. Keep the original time window for searches in Recordings.
   else if (!everyPicture) {
+    const parkedVisit = since || until ? '' : `OR (
+      n.seen_at < strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+${PARKED_AWAY_MS / 1000} seconds')
+      AND same_parked_box(o.kind, s.bbox, n.bbox))`;
     where.push(`NOT EXISTS (SELECT 1 FROM sightings n WHERE n.object_id = s.object_id
       AND n.camera_id = s.camera_id AND n.seen_at > s.seen_at
-      AND n.seen_at <= strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+${VISIT_MINUTES} minutes'))`);
+      AND (n.seen_at <= strftime('%Y-%m-%dT%H:%M:%fZ', s.seen_at, '+${AWAY_MS / 1000} seconds')
+        ${parkedVisit}))`);
   }
   if (cameraId) { where.push('s.camera_id = ?'); args.push(cameraId); }
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
@@ -1275,24 +1288,32 @@ export function listSightings({ ownerId, objectId, cameraId, kind, since = null,
 }
 
 // Where each vehicle was last recorded by a camera, newest first, so parked ones
-// are still known after a restart. One that was only passing (seen once or twice)
-// is soon of no use. Server-side only: it includes embeddings.
-export function listLastSeen(cameraId, now) {
-  return db.prepare(`SELECT s.object_id, s.bbox, o.embedding, o.last_seen_at, o.sightings
+// are still known after a restart. Server-side only: it includes embeddings.
+export function listLastSeen(cameraId, now, intervalMs) {
+  // Legacy rows: the first pictures are saved on consecutive detections.
+  // Later ones may be hours apart even for vehicles that never moved.
+  const history = db.prepare(`SELECT bbox, seen_at FROM sightings WHERE object_id = ? AND camera_id = ?
+    ORDER BY seen_at LIMIT ${PARKED_HITS}`);
+  return db.prepare(`SELECT s.object_id, s.bbox, o.embedding, o.last_seen_at, o.sightings, o.vehicle_place
     FROM sightings s JOIN objects o ON o.id = s.object_id
     WHERE s.id IN (SELECT MAX(id) FROM sightings WHERE camera_id = ? GROUP BY object_id)
       AND o.kind NOT IN ('person', 'cat', 'dog')
       AND o.last_seen_at > CASE WHEN o.sightings >= ? THEN ? ELSE ? END
     ORDER BY o.last_seen_at DESC`)
     .all(cameraId, MIN_SIGHTINGS, new Date(now - REMEMBER_MS).toISOString(),
-      new Date(now - 10 * 60 * 1000).toISOString())
-    .map((row) => ({
-      objectId: row.object_id,
-      bbox: json(row.bbox, [0, 0, 0, 0]),
-      embedding: json(row.embedding, null),
-      seenAt: Date.parse(row.last_seen_at),
-      parked: row.sightings >= MIN_SIGHTINGS,
-    }));
+      new Date(now - passingWindow(intervalMs)).toISOString())
+    .flatMap((row) => {
+      const place = json(row.vehicle_place, null);
+      if (place && place.cameraId !== cameraId) return [];
+      const bbox = place?.bbox ?? json(row.bbox, []);
+      const parked = place?.parked ?? (row.sightings >= PARKED_HITS
+        && parkedFromHistory(history.all(row.object_id, cameraId).map(s => ({
+          bbox: json(s.bbox, []), seenAt: Date.parse(s.seen_at),
+        })), bbox, intervalMs));
+      const seenAt = Date.parse(row.last_seen_at);
+      if (!parked && now - seenAt >= passingWindow(intervalMs)) return [];
+      return [{ objectId: row.object_id, bbox, embedding: json(row.embedding, null), seenAt, parked }];
+    });
 }
 
 // Build the first MIN_SIGHTINGS sightings quickly (so a newly parked car is
