@@ -902,6 +902,9 @@ export function cleanupSnapshots() {
       } catch { continue; }
     }
     for (const name of names) {
+      // A canonical snapshot already points to itself. Updating it would
+      // scan the entire sightings table once per file before login can start.
+      if (name === canonical) continue;
       // Repoint every alias, including the file just renamed to `canonical`:
       // sightings still reference its old UUID name.
       repoint.run(canonical, name);
