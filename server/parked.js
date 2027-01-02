@@ -115,6 +115,17 @@ export class ParkedVehicles {
     this.cameras = new Map(); // camera id -> { scan, spots }
   }
 
+  remapMerged(id, merged) {
+    for (const camera of this.cameras.values()) {
+      let newest = null;
+      for (const spot of camera.spots) {
+        if (merged.has(spot.objectId)) spot.objectId = id;
+        if (spot.objectId === id && (!newest || spot.seenAt > newest.seenAt)) newest = spot;
+      }
+      camera.spots = camera.spots.filter(spot => spot.objectId !== id || spot === newest);
+    }
+  }
+
   beginScan(cameraId, now, intervalMs, found = []) {
     let camera = this.cameras.get(cameraId);
     if (!camera) {

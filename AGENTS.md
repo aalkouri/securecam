@@ -354,6 +354,16 @@ top bar's **People & vehicles** item (badge: how many need review) links to
 server-side — API responses never include them. Model files are downloaded once
 from the pinned Ultralytics release into `data/models/` and verified by SHA-256.
 
+**Saving a name** checks all active, listed, unnamed records of that owner's
+same detection kind. `renameObject` merges direct scores >= 0.60 and active
+namesakes ignoring case. The oldest existing namesake keeps its ID and spelling.
+The API returns that object and `mergedIds`. After commit, remap the detection
+loop's presence and parking state and reload the lists, filters and counts.
+Private `object_examples` retain merged views for live detection. Only manually
+confirmed examples can act as additional references during a name save.
+The live detection thresholds are independent. `alerts.merged_from` keeps
+pre-merge alerts and clips out of rolling consolidation until normal expiry.
+
 ## Building layout (3D, three.js)
 
 The section is titled just **Layout**.

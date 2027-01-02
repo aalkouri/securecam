@@ -147,6 +147,20 @@ export class DetectionLoop {
     this.stillFailedAt = new Map(); // camera id -> when its still last failed
   }
 
+  // A name can be saved while a vehicle is parked or a person still in view.
+  // Keep presence and vacancy checks attached to the surviving identity.
+  remapMerged(id, mergedIds) {
+    if (!mergedIds.length) return;
+    const merged = new Set(mergedIds);
+    for (const { ids } of this.present.values()) {
+      for (const old of ids) if (merged.has(old)) {
+        ids.delete(old);
+        ids.add(id);
+      }
+    }
+    this.parked.remapMerged(id, merged);
+  }
+
   get enabled() {
     return getSetting('detection.enabled', true);
   }

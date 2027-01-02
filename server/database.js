@@ -22,6 +22,8 @@ export const FACE_THRESHOLD = 0.35;
 export const REVIEW_MAX_SCORE = 0.40;
 const REVIEW_MIN_SCORE = 0.05;
 const REID_THRESHOLD = 0.80;
+// Applied only to records awaiting review when the owner saves a name.
+const NAME_MATCH_THRESHOLD = 0.60;
 const db = new DatabaseSync(path.join(DATA_DIR, 'securecam.db'));
 
 db.exec(`
@@ -39,6 +41,18 @@ db.exec(`
     embedding     TEXT,
     fingerprint   TEXT
   );
+
+  -- Retain the other views for live recognition after their records merge.
+  -- These are private, like objects.embedding, and follow the surviving row.
+  CREATE TABLE IF NOT EXISTS object_examples (
+    source_id TEXT PRIMARY KEY,
+    object_id TEXT NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    identifier TEXT NOT NULL UNIQUE,
+    confirmed INTEGER NOT NULL,
+    embedding TEXT,
+    fingerprint TEXT
+  );
+  CREATE INDEX IF NOT EXISTS examples_object ON object_examples(object_id);
 
   CREATE TABLE IF NOT EXISTS sightings (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -171,6 +185,8 @@ ensureColumn('objects', 'named', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('objects', 'candidate_of', 'TEXT');
 ensureColumn('objects', 'candidate_score', 'REAL');
 ensureColumn('alerts', 'clip', 'TEXT');
+// Preserve earlier alerts and their clips until normal retention expires.
+ensureColumn('alerts', 'merged_from', 'TEXT');
 ensureColumn('alerts', 'repeats', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('alerts', 'last_seen_at', 'TEXT');
 ensureColumn('alerts', 'zone_name', 'TEXT');
@@ -961,6 +977,15 @@ export function findMatch(ownerId, kind, embedding, fingerprint, except = new Se
     if (score === null || score <= thresholdFor(row, kind)) continue;
     if (!best || score > best.score) best = { object: objectRow(row), score };
   }
+  const examples = db.prepare(`SELECT e.object_id, e.embedding, e.fingerprint, o.named
+    FROM object_examples e JOIN objects o ON o.id = e.object_id
+    WHERE o.owner_id = ? AND o.kind = ? AND o.archived = 0`).all(ownerId, kind);
+  for (const row of examples) {
+    if (except.has(row.object_id)) continue;
+    const score = scoreRow(row, kind, embedding, fingerprint);
+    if (score === null || score <= thresholdFor(row, kind) || (best && score <= best.score)) continue;
+    best = { object: getObject(row.object_id, ownerId), score };
+  }
   return best;
 }
 
@@ -1012,7 +1037,9 @@ export function createObject(ownerId, kind, embedding, fingerprint, candidate = 
   const prefix = PREFIX[kind] || 'OBJ';
   let n = db.prepare('SELECT COUNT(*) AS n FROM objects WHERE kind = ?').get(kind).n + 1;
   let identifier = `${prefix}-${String(n).padStart(4, '0')}`;
-  while (db.prepare('SELECT 1 FROM objects WHERE identifier = ?').get(identifier)) {
+  const taken = db.prepare(`SELECT 1 FROM objects WHERE identifier = ?
+    UNION ALL SELECT 1 FROM object_examples WHERE identifier = ?`);
+  while (taken.get(identifier, identifier)) {
     n += 1;
     identifier = `${prefix}-${String(n).padStart(4, '0')}`;
   }
@@ -1041,16 +1068,89 @@ export function getFacelessObject(ownerId) {
   return getObject(id);
 }
 
-export function renameObject(id, name) {
+const nameKey = name => name.trim().normalize('NFC').toLowerCase();
+
+// Compare only against the record being named and explicit namesakes. An
+// automatic match must never become a stepping stone to a weaker match.
+function nameMatches(source, clean) {
+  const { owner_id: owner, kind } = source;
+  const key = nameKey(clean);
+  const named = db.prepare(`SELECT * FROM objects WHERE owner_id = ? AND kind = ?
+    AND named = 1 AND archived = 0 AND faceless = 0 ORDER BY rowid`).all(owner, kind)
+    .filter(row => nameKey(row.name) === key);
+  const target = named[0] || source;
+  const confirmed = [source, ...named.filter(row => row.id !== source.id)];
+  const manual = db.prepare(`SELECT embedding, fingerprint FROM object_examples
+    WHERE confirmed = 1 AND object_id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(confirmed.map(row => row.id)));
+  const anchors = [...confirmed, ...manual].map(row => ({
+    embedding: json(row.embedding, null), fingerprint: kind === 'person' ? null : row.fingerprint,
+  }));
+  const review = db.prepare(`SELECT o.* FROM objects o WHERE o.owner_id = ? AND o.kind = ?
+    AND o.id <> ? AND o.named = 0 AND o.archived = 0 AND ${LISTED}`).all(owner, kind, source.id);
+  const similar = review.filter(row => anchors.some(anchor => {
+    const score = scoreRow(row, kind, anchor.embedding, anchor.fingerprint);
+    return score !== null && score >= NAME_MATCH_THRESHOLD;
+  }));
+  return { target, matches: [...confirmed.filter(row => row.id !== target.id), ...similar] };
+}
+
+function mergeObjects(target, matches, sourceId) {
+  const ids = JSON.stringify(matches.map(row => row.id));
+  const owner = target.owner_id;
+  const id = target.id;
+  const sources = 'IN (SELECT value FROM json_each(?))';
+  // Live detection updates the current signature. Retain the original view
+  // of the named record too so an alternate view cannot displace it.
+  db.prepare(`INSERT INTO object_examples(source_id, object_id, identifier, confirmed, embedding, fingerprint)
+    SELECT id, ?, identifier, named OR id = ?, embedding, fingerprint FROM objects
+    WHERE owner_id = ? AND (id = ? OR id ${sources}) ON CONFLICT(source_id) DO NOTHING`)
+    .run(id, sourceId, owner, id, ids);
+  for (const table of ['sightings', 'object_events', 'object_examples']) {
+    db.prepare(`UPDATE ${table} SET object_id = ? WHERE object_id ${sources}`).run(id, ids);
+  }
+  db.prepare(`UPDATE alerts SET merged_from = COALESCE(merged_from, object_id), object_id = ?
+    WHERE object_id ${sources}`).run(id, ids);
+  db.prepare(`UPDATE zones SET object_id = ? WHERE owner_id = ? AND object_id ${sources}`).run(id, owner, ids);
+  db.prepare(`UPDATE objects SET candidate_of = ? WHERE owner_id = ? AND candidate_of ${sources}`).run(id, owner, ids);
+
+  const rows = [target, ...matches].sort((a, b) => (b.last_seen_at || '').localeCompare(a.last_seen_at || ''));
+  const first = rows.reduce((earliest, row) => row.created_at < earliest ? row.created_at : earliest, target.created_at);
+  const details = Object.values(DETAIL_COLUMNS);
+  const values = details.map(key => target[key] || rows.find(row => row[key])?.[key] || null);
+  const updated = rows.map(row => row.details_updated_at).filter(Boolean).sort().at(-1);
+  const signature = target.embedding ? target : rows.find(row => row.embedding) || target;
+  db.prepare(`UPDATE objects SET sightings = (SELECT COUNT(*) FROM sightings WHERE object_id = ?),
+    created_at = ?, last_seen_at = ?, vehicle_place = ?, embedding = ?, fingerprint = ?,
+    details_updated_at = ?, ${details.map(key => key + ' = ?').join(', ')} WHERE id = ? AND owner_id = ?`)
+    .run(id, first, rows[0].last_seen_at, rows[0].vehicle_place, signature.embedding, signature.fingerprint,
+      updated || null, ...values, id, owner);
+  db.prepare(`DELETE FROM objects WHERE owner_id = ? AND id ${sources}`).run(owner, ids);
+  for (const row of matches) recordEvent(id, 'merged', row.identifier);
+}
+
+export function renameObject(id, name, ownerId = null) {
   const clean = typeof name === 'string' ? name.trim().slice(0, 64) : '';
   if (!clean) throw new Error('Name is required');
-  const previous = getObject(id);
-  // A named object is done: confident sightings still alert, but its card
-  // leaves the naming page unless a low-confidence possible match appears.
-  const result = db.prepare('UPDATE objects SET name = ?, named = 1 WHERE id = ?').run(clean, id);
-  if (!result.changes) throw new Error('Object not found');
-  if (previous && previous.name !== clean) recordEvent(id, 'name', clean);
-  return getObject(id);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const source = db.prepare('SELECT * FROM objects WHERE id = ?').get(id);
+    if (!source || (ownerId !== null && source.owner_id !== ownerId)) throw new Error('Object not found');
+    if (source.faceless) throw new Error('This record has no visible face to name');
+    if (source.archived) throw new Error('Bring this record back before naming it');
+    const { target, matches } = nameMatches(source, clean);
+    const display = target.id === id ? clean : target.name;
+    if (matches.length) mergeObjects(target, matches, source.id);
+    db.prepare(`UPDATE objects SET name = ?, named = 1, candidate_of = NULL, candidate_score = NULL
+      WHERE id = ? AND owner_id = ?`).run(display, target.id, source.owner_id);
+    if (target.name !== display || !target.named) recordEvent(target.id, 'name', display);
+    const result = getObject(target.id, source.owner_id);
+    db.exec('COMMIT');
+    return { ...result, mergedIds: matches.map(row => row.id) };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 const DETAIL_COLUMNS = {
@@ -1374,7 +1474,7 @@ export function recordSighting({ object, camera, confidence, bbox, snapshot, see
     // Somebody whose face was not seen may be somebody else each time, so those
     // visits stay apart.
     const active = object.faceless ? null : db.prepare(`SELECT id FROM alerts
-      WHERE object_id = ? AND camera_id = ? AND ack = 0 ORDER BY id DESC LIMIT 1`)
+      WHERE object_id = ? AND camera_id = ? AND ack = 0 AND merged_from IS NULL ORDER BY id DESC LIMIT 1`)
       .get(object.id, camera.id);
     let alertId;
     let repeats = 1;
@@ -1460,7 +1560,7 @@ export function setAlertClip(id, clip) {
 // upgrade. New sightings use the same rolling row from then on.
 export function consolidateAlerts() {
   const groups = db.prepare(`SELECT object_id, camera_id FROM alerts
-    WHERE object_id NOT IN (SELECT id FROM objects WHERE faceless = 1)
+    WHERE merged_from IS NULL AND object_id NOT IN (SELECT id FROM objects WHERE faceless = 1)
     GROUP BY object_id, camera_id HAVING COUNT(*) > 1`).all();
   // Archived clips no longer have a loose file, so never make a live alert
   // point back at one while folding older rows together.
@@ -1474,7 +1574,7 @@ export function consolidateAlerts() {
   for (const group of groups) {
     const rows = db.prepare(`SELECT id, sighting_id, clip, created_at,
       COALESCE(last_seen_at, created_at) AS last_at, COALESCE(repeats, 1) AS repeats
-      FROM alerts WHERE object_id = ? AND camera_id = ? ORDER BY id`)
+      FROM alerts WHERE object_id = ? AND camera_id = ? AND merged_from IS NULL ORDER BY id`)
       .all(group.object_id, group.camera_id);
     if (rows.length < 2) continue;
     const keep = rows[rows.length - 1];

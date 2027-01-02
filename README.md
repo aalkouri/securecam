@@ -214,12 +214,14 @@ named by their SHA-256, so looping test footage cannot fill the folder with
 duplicate JPEGs; unused files are cleaned up on startup. The Detections page has
 separate **Objects to name**, **People**, **Vehicles** and **Animals** buttons so you can
 work through one group at a time. The page loads once when opened — it never
-refreshes itself while you are typing. Type a name and press **Confirm name** to
-save it; **View Sightings** jumps to that object's history, and clicking the card
-or **View details** opens a pop-up containing all of its information. Once an
-object is named it leaves the naming list: confident matches are handled
-automatically, while new face images that are 40% or less sure of the same person
-come back as a possible match to review. Reload to see anything new.
+refreshes itself while you are typing. Type a name and press **Save name** or
+Enter. SecureCam checks all of **Needs review** for the same account and
+detected type. It merges direct matches at 60% similarity or higher and refreshes
+the page. Saving an existing name, in any capitalization, joins that record
+even if the images are different. For example, “Adam” and “AdAM” become one
+person. Ignored records and records with different names stay separate.
+**Sightings** jumps to the object's history. Click the card or **Details**
+to open its information. Live detection uses its own thresholds.
 
 Every object has editable details stored in SQLite: **color**, **vehicle type**,
 **make**, **model**, **license plate**, **action** (for example parked, drove by,

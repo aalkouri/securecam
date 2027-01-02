@@ -210,7 +210,7 @@ function renderObjects() {
   if (archivedView) note.textContent = 'Ignored objects. Their history is kept; “Bring back” tracks one again.';
   else if (!currentGroup) {
     note.textContent = group.length
-      ? `${group.length} seen more than twice and not named yet. Name the ones you know; ignore the rest.`
+      ? `${group.length} to review. Saving a name merges matches of 60% or higher within the same type. Reuse a name to group records.`
       : '';
   } else {
     const review = group.filter((o) => !o.named).length;
@@ -311,18 +311,24 @@ async function setupHeader() {
   });
 }
 
-async function refresh() {
+async function refresh(saved = null) {
   try {
-    await Promise.all([loadStatus(), loadObjects(), loadSightings(), loadEvents()]);
+    const selected = $('sighting-filter').value;
+    const merged = new Set(saved?.mergedIds);
+    if (merged.has(params.get('object'))) {
+      params.set('object', saved.id);
+      history.replaceState(null, '', `?${params}${location.hash}`);
+    }
+    await Promise.all([loadStatus({ settings: !saved }), loadObjects(), loadEvents()]);
+    if (merged.has(selected)) $('sighting-filter').value = saved.id;
+    if (!saved && params.get('object')) $('sighting-filter').value = params.get('object');
+    await loadSightings();
     loadedCounts = { objects: lastStatus?.objects, sightings: lastStatus?.sightings };
     $('new-detections').classList.add('hidden');
-    if (params.get('object')) {
-      $('sighting-filter').value = params.get('object');
-      loadSightings();
-      openObjectDetails(params.get('object'));
-    }
+    if (!saved && params.get('object')) openObjectDetails(params.get('object'));
   } catch {
-    // api() handles authentication failures.
+    // The save already committed. Never ask the owner to submit a second time.
+    if (saved) location.reload();
   }
 }
 
@@ -361,16 +367,21 @@ function afterChange() {
 
 async function saveName(id, input) {
   const name = input.value.trim();
-  if (!name) return;
+  if (!name || input.disabled) return;
+  const button = input.closest('.object-card').querySelector('[data-save-name]');
+  if (!button) return;
+  input.disabled = button.disabled = true;
   try {
     const updated = await api(`/api/objects/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ name }),
     });
-    updateCachedObject(updated);
-    afterChange();
-    ui.toast(`Saved the name “${updated.name}”.`);
+    await refresh(updated);
+    const n = updated.mergedIds?.length || 0;
+    ui.toast(n ? `Merged ${n} ${n === 1 ? 'record' : 'records'} into “${updated.name}”.`
+      : `Saved the name “${updated.name}”.`);
   } catch (err) {
+    input.disabled = button.disabled = false;
     ui.toast(`Not saved: ${err.message}`);
   }
 }
