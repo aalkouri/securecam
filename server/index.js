@@ -20,13 +20,14 @@ import {
 import { streams, STREAM_DIR, probe } from './streams.js';
 import { validateCamera, publicCamera, gridUrl, hdUrl, migrateTestCameraUrls } from './cameras.js';
 import { detection } from './detection.js';
+import { savedFaceEmbedding } from './detector.js';
 import { ALERT_CLIP_DIR, removeAlertClip, cleanOrphanClips } from './clips.js';
 import { registerCardRoutes } from './card.js';
 import { registerStillRoutes, forgetStill } from './stills.js';
 import { startArchiveJob, listArchives, extractArchive, archiveClipPath } from './archives.js';
 import {
   SNAPSHOT_DIR, setSetting, listObjects, getObject, renameObject, deleteObject,
-  setObjectArchived, listObjectEvents, getObjectDetails,
+  setObjectArchived, listObjectEvents, getObjectDetails, updateObjectDetails, separateFace,
   listSightings, listAlerts, getAlert, ackAlerts, cleanupSnapshots,
   consolidateAlerts, pruneOldAlerts, closeDatabase, ownsSnapshot,
   listBuildings, createBuilding, createRoom, updateRoomLayout, updateBuildingLayout, setBuildingGround,
@@ -473,7 +474,7 @@ app.use('/api/objects/:id', (req, res, next) => {
 app.patch('/api/objects/:id', (req, res) => {
   try {
     const body = req.body || {};
-    // Only the name is editable from the UI; tracked details are read-only.
+    // Notes have a separate endpoint so editing them never triggers a merge.
     if (typeof body.name === 'string' && !body.archived) {
       const saved = renameObject(req.params.id, body.name, req.user.id);
       detection.remapMerged(saved.id, saved.mergedIds);
@@ -497,6 +498,28 @@ app.get('/api/objects/:id/details', (req, res) => {
   const details = getObjectDetails(req.user.id, req.params.id);
   if (!details) return res.status(404).json({ error: 'Object not found' });
   res.json(details);
+});
+
+app.patch('/api/objects/:id/details', (req, res) => {
+  const notes = req.body?.notes;
+  if (typeof notes !== 'string' || notes.length > 240) {
+    return res.status(400).json({ error: 'Notes must be text up to 240 characters.' });
+  }
+  // The account check above applies here too. Only notes can be edited.
+  updateObjectDetails(req.params.id, { notes }, req.user.id);
+  res.json(getObjectDetails(req.user.id, req.params.id));
+});
+
+app.post('/api/objects/:id/sightings/:sightingId/separate', async (req, res) => {
+  const sightingId = Number(req.params.sightingId);
+  if (!Number.isSafeInteger(sightingId) || sightingId < 1) return res.status(400).json({ error: 'Invalid sighting.' });
+  try {
+    const updated = await separateFace(req.user.id, req.params.id, sightingId, savedFaceEmbedding);
+    if (!updated) return res.status(404).json({ error: 'This sighting is no longer on this person.' });
+    res.json(updated);
+  } catch {
+    res.status(503).json({ error: 'Could not separate this face. No changes were made. Please try again.' });
+  }
 });
 
 app.delete('/api/objects/:id', (req, res) => {

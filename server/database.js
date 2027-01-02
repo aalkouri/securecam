@@ -63,6 +63,14 @@ db.exec(`
     fingerprint  TEXT
   );
 
+  -- A correction belongs to the identity that rejected the sighting. The
+  -- sighting itself moves to a new person and retains its recognition data.
+  CREATE TABLE IF NOT EXISTS face_exclusions (
+    object_id TEXT NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    sighting_id INTEGER NOT NULL REFERENCES sightings(id) ON DELETE CASCADE,
+    PRIMARY KEY(object_id, sighting_id)
+  );
+
   CREATE TABLE IF NOT EXISTS alerts (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     object_id    TEXT NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
@@ -204,6 +212,8 @@ ensureColumn('objects', 'vehicle_type', 'TEXT');
 ensureColumn('objects', 'vehicle_place', 'TEXT');
 // 1 for a verified return, 0 for the same stay, NULL for older or uncertain visits.
 ensureColumn('sightings', 'visit_start', 'INTEGER');
+ensureColumn('sightings', 'face_embedding', 'TEXT');
+ensureColumn('objects', 'corrected', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('objects', 'make', 'TEXT');
 ensureColumn('objects', 'model', 'TEXT');
 ensureColumn('objects', 'license_plate', 'TEXT');
@@ -795,20 +805,21 @@ export function ensureCameraPlacements(cameras = []) {
   return result;
 }
 
-// Which alerts may be shown: for something seen more than twice, or a person
-// whose face was not visible.
-const SHOWN = `(o.sightings >= ${MIN_SIGHTINGS} OR (o.faceless = 1 AND o.sightings > 0))`;
+// A deliberate correction is reviewable immediately, including a single
+// picture. The usual threshold for generating new alerts stays unchanged.
+const VISIBLE = `(o.sightings >= ${MIN_SIGHTINGS} OR (o.corrected = 1 AND o.sightings > 0))`;
+const SHOWN = `(${VISIBLE} OR (o.faceless = 1 AND o.sightings > 0))`;
 // Detected objects and sightings are for naming, so they leave out the record of
 // people whose face was not visible: nobody can be named from that.
 // Vehicles made before the 0.5 rule in detection.js from nothing surer (bins,
 // blurs) are left out too, unless someone named them.
-const LISTED = `(o.sightings >= ${MIN_SIGHTINGS} AND o.faceless = 0
+const LISTED = `(${VISIBLE} AND o.faceless = 0
   AND (o.named = 1 OR o.kind NOT IN ('car', 'truck', 'bus', 'motorcycle', 'bicycle')
     OR EXISTS (SELECT 1 FROM sightings x WHERE x.object_id = o.id AND x.confidence >= 0.5)))`;
 
 // Vehicles remain in Vehicles and in sightings, but never enter Needs review.
 const NEEDS_REVIEW = `(o.kind IN ('person', 'cat', 'dog') AND o.named = 0 AND o.archived = 0
-  AND o.faceless = 0 AND o.sightings >= ${MIN_SIGHTINGS})`;
+  AND o.faceless = 0 AND ${VISIBLE})`;
 
 function objectRow(row) {
   if (!row) return null;
@@ -824,7 +835,7 @@ function objectRow(row) {
     candidateOf: row.candidate_of || null,
     candidateScore: row.candidate_score ?? null,
     candidateName: row.candidate_name || null,
-    firstSeen: row.created_at,
+    firstSeen: row.corrected && !row.sightings ? null : row.created_at,
     lastSeen: row.last_seen_at,
     sightings: row.sightings,
     latestSnapshot: row.latest_snapshot || null,
@@ -961,10 +972,32 @@ function matchesKind(kind, score) {
   return kind === 'person' ? score >= FACE_THRESHOLD : score > REID_THRESHOLD;
 }
 
+// Compare a proposed match with the faces the owner explicitly separated
+// from this person. A near tie goes to the correction, including on a match
+// through a secondary example. Never penalize another person's record.
+function faceExclusions(ownerId, kind) {
+  const byPerson = new Map();
+  if (kind !== 'person') return byPerson;
+  const rows = db.prepare(`SELECT x.object_id, s.object_id AS other_id, s.face_embedding
+    FROM face_exclusions x JOIN sightings s ON s.id = x.sighting_id
+    JOIN objects o ON o.id = x.object_id WHERE o.owner_id = ?`).all(ownerId);
+  for (const row of rows) {
+    if (!byPerson.has(row.object_id)) byPerson.set(row.object_id, []);
+    byPerson.get(row.object_id).push({ other: row.other_id, face: json(row.face_embedding, null) });
+  }
+  return byPerson;
+}
+
+function excluded(exclusions, id, face, score, other = null) {
+  return exclusions.get(id)?.some(x => x.other === other
+    || cosine(x.face, face) >= Math.max(FACE_THRESHOLD, score - 0.03));
+}
+
 // Pick the closest known object that is confident enough to absorb this image.
 // Objects are only ever matched against the same account's objects. `except` are
 // the ids of objects known to be somewhere else.
 export function findMatch(ownerId, kind, embedding, fingerprint, except = new Set(), view = null) {
+  const exclusions = faceExclusions(ownerId, kind);
   function paintConflict(row) {
     if (!view || !row.vehicle_place) return false;
     const grid = json(row.vehicle_place, null)?.grid;
@@ -976,7 +1009,7 @@ export function findMatch(ownerId, kind, embedding, fingerprint, except = new Se
   for (const row of candidates) {
     if (except.has(row.id)) continue;
     const score = scoreRow(row, kind, embedding, fingerprint);
-    if (!matchesKind(kind, score) || paintConflict(row)) continue;
+    if (!matchesKind(kind, score) || paintConflict(row) || excluded(exclusions, row.id, embedding, score)) continue;
     if (!best || score > best.score) best = { object: objectRow(row), score };
   }
   const examples = db.prepare(`SELECT e.object_id, e.embedding, e.fingerprint, o.vehicle_place
@@ -986,6 +1019,7 @@ export function findMatch(ownerId, kind, embedding, fingerprint, except = new Se
     if (except.has(row.object_id)) continue;
     const score = scoreRow(row, kind, embedding, fingerprint);
     if (!matchesKind(kind, score) || (best && score <= best.score) || paintConflict(row)) continue;
+    if (excluded(exclusions, row.object_id, embedding, score)) continue;
     best = { object: getObject(row.object_id, ownerId), score };
   }
   return best;
@@ -995,12 +1029,14 @@ export function findMatch(ownerId, kind, embedding, fingerprint, except = new Se
 // this image as a new, unconfirmed candidate linked to that name.
 export function findReviewCandidate(ownerId, kind, embedding, fingerprint) {
   if (kind !== 'person') return null;
+  const exclusions = faceExclusions(ownerId, kind);
   const candidates = db.prepare(`SELECT * FROM objects
     WHERE owner_id = ? AND kind = ? AND named = 1 AND archived = 0 AND embedding IS NOT NULL`).all(ownerId, kind);
   let best = null;
   for (const row of candidates) {
     const score = scoreRow(row, kind, embedding, fingerprint);
     if (score === null || score <= REVIEW_MIN_SCORE || score >= FACE_THRESHOLD) continue;
+    if (excluded(exclusions, row.id, embedding, score)) continue;
     if (!best || score > best.score) best = { object: objectRow(row), score };
   }
   return best;
@@ -1090,10 +1126,16 @@ function nameMatches(source, clean) {
   }));
   const review = db.prepare(`SELECT o.* FROM objects o WHERE o.owner_id = ? AND o.kind = ?
     AND o.id <> ? AND o.named = 0 AND o.archived = 0 AND ${LISTED}`).all(owner, kind, source.id);
-  const similar = review.filter(row => anchors.some(anchor => {
-    const score = scoreRow(row, kind, anchor.embedding, anchor.fingerprint);
-    return score !== null && score >= NAME_MATCH_THRESHOLD;
-  }));
+  const exclusions = faceExclusions(owner, kind);
+  const similar = review.filter(row => {
+    const face = json(row.embedding, null);
+    return anchors.some(anchor => {
+      const score = scoreRow(row, kind, anchor.embedding, anchor.fingerprint);
+      return score !== null && score >= NAME_MATCH_THRESHOLD && !confirmed.some(person =>
+        excluded(exclusions, person.id, face, score, row.id)
+        || excluded(exclusions, row.id, anchor.embedding, score, person.id));
+    });
+  });
   return { target, matches: [...confirmed.filter(row => row.id !== target.id), ...similar] };
 }
 
@@ -1111,6 +1153,11 @@ function mergeObjects(target, matches, sourceId) {
   for (const table of ['sightings', 'object_events', 'object_examples']) {
     db.prepare(`UPDATE ${table} SET object_id = ? WHERE object_id ${sources}`).run(id, ids);
   }
+  db.prepare(`INSERT OR IGNORE INTO face_exclusions(object_id, sighting_id)
+    SELECT ?, sighting_id FROM face_exclusions WHERE object_id ${sources}`).run(id, ids);
+  // Explicitly giving both records the same name rejoins them.
+  db.prepare(`DELETE FROM face_exclusions WHERE object_id = ?
+    AND sighting_id IN (SELECT id FROM sightings WHERE object_id = ?)`).run(id, id);
   db.prepare(`UPDATE alerts SET merged_from = COALESCE(merged_from, object_id), object_id = ?
     WHERE object_id ${sources}`).run(id, ids);
   db.prepare(`UPDATE zones SET object_id = ? WHERE owner_id = ? AND object_id ${sources}`).run(id, owner, ids);
@@ -1182,8 +1229,8 @@ function recordEvent(objectId, kind, value, seenAt = new Date().toISOString(), c
 
 // Editable description of any object. Empty strings clear a value; unknown keys
 // are ignored so a client cannot write arbitrary columns.
-export function updateObjectDetails(id, details = {}) {
-  const row = db.prepare('SELECT id FROM objects WHERE id = ?').get(id);
+export function updateObjectDetails(id, details = {}, ownerId = null) {
+  const row = getObject(id, ownerId);
   if (!row) throw new Error('Object not found');
   const sets = [];
   const args = [];
@@ -1192,19 +1239,27 @@ export function updateObjectDetails(id, details = {}) {
     if (!Object.prototype.hasOwnProperty.call(details, key)) continue;
     const raw = typeof details[key] === 'string' ? details[key].trim() : '';
     const value = raw.slice(0, key === 'notes' ? 240 : 64) || null;
+    if (row[key] === (value || '')) continue;
     sets.push(`${column} = ?`);
     args.push(value);
     changed.push([key, value]);
   }
-  if (!sets.length) return getObject(id);
+  if (!sets.length) return row;
   const now = new Date().toISOString();
   sets.push('details_updated_at = ?');
   args.push(now, id);
-  db.prepare(`UPDATE objects SET ${sets.join(', ')} WHERE id = ?`).run(...args);
-  for (const [key, value] of changed) {
-    recordEvent(id, 'detail', `${DETAIL_LABELS[key]}: ${value || '(cleared)'}`, now);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(`UPDATE objects SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+    for (const [key, value] of changed) {
+      recordEvent(id, 'detail', `${DETAIL_LABELS[key]}: ${value || '(cleared)'}`, now);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
-  return getObject(id);
+  return getObject(id, ownerId);
 }
 
 // Archiving is reversible: sightings, alerts and tracked details stay intact.
@@ -1251,6 +1306,79 @@ export function getObjectDetails(ownerId, id) {
     sightings: listSightings({ ownerId, objectId: id, limit: 24 }),
     events: listObjectEvents({ ownerId, objectId: id, limit: 24 }),
   };
+}
+
+// Keep the photo, its time and any alert clip intact. A correction is an
+// explicit exception to both live identification and automatic name merging.
+export async function separateFace(ownerId, id, sightingId, recover) {
+  const select = db.prepare(`SELECT s.* FROM sightings s JOIN objects o ON o.id = s.object_id
+    WHERE o.owner_id = ? AND o.kind = 'person' AND o.faceless = 0 AND o.id = ? AND s.id = ?`);
+  const sighting = select.get(ownerId, id, sightingId);
+  if (!sighting) return null;
+  async function faceOf(row) {
+    const saved = json(row.face_embedding, null);
+    if (saved) return saved;
+    if (!/^[\w-]+\.jpg$/i.test(row.snapshot)) throw new Error('Missing photo');
+    return recover(await fs.promises.readFile(path.join(SNAPSHOT_DIR, row.snapshot)), json(row.bbox, []));
+  }
+  const face = await faceOf(sighting);
+  if (!Array.isArray(face) || !face.length || !face.every(Number.isFinite) || !Math.hypot(...face)) {
+    throw new Error('No face data');
+  }
+  const original = db.prepare('SELECT embedding FROM objects WHERE id = ?').get(id);
+  if (!original) return null;
+  // If the rejected photo supplied the original reference, replace it with
+  // a retained view. JPEG recovery can differ slightly from the live vector.
+  const rejected = embedding => cosine(face, json(embedding, null)) >= 0.90;
+  const replace = !original.embedding || rejected(original.embedding);
+  let replacement = null;
+  if (replace) {
+    const retained = db.prepare(`SELECT * FROM sightings WHERE object_id = ? AND id <> ?
+      ORDER BY face_embedding IS NOT NULL DESC, confidence DESC LIMIT 8`).all(id, sightingId);
+    for (const row of retained) {
+      const candidate = await faceOf(row).catch(() => null);
+      const score = cosine(face, candidate);
+      if (score !== null && score < 0.90) {
+        replacement = { id: row.id, face: candidate };
+        break;
+      }
+    }
+  }
+  // No awaits in the transaction. Recheck ownership and membership after
+  // inference in case another tab moved, deleted or merged the record.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!select.get(ownerId, id, sightingId)) {
+      db.exec('ROLLBACK');
+      return null;
+    }
+    const separate = createObject(ownerId, 'person', face, null);
+    db.prepare(`UPDATE sightings SET object_id = ?, face_embedding = ? WHERE id = ?`)
+      .run(separate.id, JSON.stringify(face), sightingId);
+    db.prepare(`UPDATE objects SET corrected = 1, sightings = 1, created_at = ?, last_seen_at = ?
+      WHERE id = ?`).run(sighting.seen_at, sighting.seen_at, separate.id);
+    db.prepare('INSERT INTO face_exclusions(object_id, sighting_id) VALUES (?, ?)').run(id, sightingId);
+    const remaining = db.prepare(`SELECT COUNT(*) n, MIN(seen_at) first, MAX(seen_at) last
+      FROM sightings WHERE object_id = ?`).get(id);
+    const reference = replacement && select.get(ownerId, id, replacement.id) ? JSON.stringify(replacement.face) : null;
+    db.prepare(`UPDATE objects SET corrected = 1, sightings = ?, created_at = COALESCE(?, created_at),
+      last_seen_at = ?, embedding = CASE WHEN ? THEN ? ELSE embedding END WHERE id = ?`)
+      .run(remaining.n, remaining.first, remaining.last, Number(replace || !remaining.n), reference, id);
+    for (const example of db.prepare('SELECT source_id, embedding FROM object_examples WHERE object_id = ?').all(id)) {
+      if (!remaining.n || rejected(example.embedding)) {
+        db.prepare('UPDATE object_examples SET embedding = NULL WHERE source_id = ?').run(example.source_id);
+      }
+    }
+    db.prepare(`UPDATE alerts SET object_id = ?, message = ? || ' showed up in camera ' || camera_name
+      WHERE object_id = ? AND sighting_id = ?`).run(separate.id, separate.name, id, sightingId);
+    recordEvent(id, 'correction', 'Moved a sighting to a separate person for review');
+    const details = getObjectDetails(ownerId, id);
+    db.exec('COMMIT');
+    return { ...details, reviewId: separate.id };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 // ----- zones -----
@@ -1370,7 +1498,8 @@ function sightingRow(row) {
   };
 }
 
-const SIGHTING_SELECT = `SELECT s.*, o.name, o.identifier, o.kind, o.archived FROM sightings s
+const SIGHTING_SELECT = `SELECT s.id, s.object_id, s.camera_id, s.camera_name, s.seen_at, s.confidence,
+  s.bbox, s.snapshot, o.name, o.identifier, o.kind, o.archived FROM sightings s
                          JOIN objects o ON o.id = s.object_id`;
 
 db.function('same_parked_box', { deterministic: true }, (kind, a, b) =>
@@ -1437,7 +1566,7 @@ export function listLastSeen(cameraId, now, intervalMs) {
 // Build the first MIN_SIGHTINGS sightings quickly (so a newly parked car is
 // visible and nameable), then stop recording while it stays in view. A later
 // arrival is a new sighting. The gap guards against brief detection flicker.
-export function recordSighting({ object, camera, confidence, bbox, snapshot, seenAt, sightingGapMs, alertCooldownMs, wasPresent, returned = false, zoneName = null, zoneColor = null }) {
+export function recordSighting({ object, camera, confidence, bbox, snapshot, faceEmbedding = null, seenAt, sightingGapMs, alertCooldownMs, wasPresent, returned = false, zoneName = null, zoneColor = null }) {
   const current = db.prepare('SELECT sightings, archived FROM objects WHERE id = ?').get(object.id);
   const count = current.sightings;
   const buildingUp = count < MIN_SIGHTINGS && !object.faceless;
@@ -1450,9 +1579,10 @@ export function recordSighting({ object, camera, confidence, bbox, snapshot, see
   }
 
   const visitStart = returned ? 1 : wasPresent && isVehicle(object.kind) ? 0 : null;
-  const result = db.prepare(`INSERT INTO sightings(object_id, camera_id, camera_name, seen_at, confidence, bbox, snapshot, visit_start)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(object.id, camera.id, camera.name, seenAt, confidence, JSON.stringify(bbox), snapshot, visitStart);
+  const result = db.prepare(`INSERT INTO sightings(object_id, camera_id, camera_name, seen_at, confidence, bbox, snapshot, visit_start, face_embedding)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(object.id, camera.id, camera.name, seenAt, confidence, JSON.stringify(bbox), snapshot, visitStart,
+      object.kind === 'person' && !object.faceless && faceEmbedding ? JSON.stringify(faceEmbedding) : null);
   const sightingId = Number(result.lastInsertRowid);
   db.prepare('UPDATE objects SET sightings = sightings + 1, last_seen_at = ? WHERE id = ?').run(seenAt, object.id);
 

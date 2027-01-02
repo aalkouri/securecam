@@ -392,6 +392,7 @@ export class DetectionLoop {
     }
     const result = recordSighting({
       object, camera: { id: camera.id, name: camera.name },
+      faceEmbedding: item.kind === 'person' ? item.embedding : null,
       confidence: item.confidence,
       bbox: item.bbox,
       snapshot,

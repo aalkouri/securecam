@@ -286,6 +286,24 @@ async function faceEmbedding(session, image, box) {
   return values.map((v) => v / norm);
 }
 
+// Older face sightings kept only the padded JPEG and the original face box.
+// Reverse the padding (including the 192px enlargement on stills) so we
+// describe the selected face rather than searching the picture for a new one.
+export async function savedFaceEmbedding(buffer, [x, y, w, h]) {
+  const { faceEmbed } = await loadModels();
+  if (!faceEmbed || !(w > 0 && h > 0)) throw new Error('Face recognition unavailable');
+  const { width, height } = await sharp(buffer).metadata();
+  const still = width >= 192 && width > w + 2 * Math.round(w * FACE_PADDING);
+  const padding = still ? 0.6 : FACE_PADDING;
+  const left = Math.min(x, Math.round(w * padding));
+  const top = Math.min(y, Math.round(h * padding));
+  const scale = still ? Math.max(1, width / (left + w + Math.round(w * padding))) : 1;
+  const sx = Math.round(left * scale);
+  const sy = Math.round(top * scale);
+  return faceEmbedding(faceEmbed, buffer, [sx, sy, Math.min(width - sx, Math.round(w * scale)),
+    Math.min(height - sy, Math.round(h * scale))]);
+}
+
 // The cameras' small picture shows a person at the gate about 20x40 pixels, so
 // their face is a few pixels and can never be recognised. Faces are looked for
 // in the camera's full 4K still instead, around where the small picture saw

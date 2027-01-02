@@ -1943,6 +1943,7 @@ document.getElementById('recordings-link').addEventListener('click', (e) => {
 });
 document.getElementById('card-saved').addEventListener('click', () => openArchives());
 
+document.addEventListener('face-separated', () => pollAlerts());
 async function pollAlerts() {
   try {
     const [alerts, status] = await Promise.all([

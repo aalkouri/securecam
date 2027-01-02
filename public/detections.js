@@ -18,6 +18,7 @@ const KIND_WORDS = { person: 'person', car: 'car', truck: 'truck', bus: 'bus', m
 const PAGE = 24; // cards drawn at a time; "Show more" adds the next ones
 
 const params = new URLSearchParams(location.search);
+let reviewId = params.get('review');
 let buildings = [];
 let cameras = [];
 let selectedBuildingId = '';
@@ -120,7 +121,11 @@ const inGroup = (o, group) => GROUPS[group]?.includes(o.kind);
 // Only people and pets enter Needs review. The other tabs include named records.
 function objectsFor(group) {
   if (group === 'archived') return archivedObjects;
-  if (!group) return allObjects.filter((o) => o.needsReview);
+  if (!group) {
+    const review = allObjects.filter((o) => o.needsReview);
+    if (reviewId) review.sort((a, b) => (b.id === reviewId) - (a.id === reviewId));
+    return review;
+  }
   return allObjects.filter((o) => inGroup(o, group))
     .sort((a, b) => (b.named - a.named) || String(b.lastSeen).localeCompare(String(a.lastSeen)));
 }
@@ -190,6 +195,18 @@ function cardHistory(o) {
     .map((e) => `<li><span class="hint">${esc(when(e.seenAt))}</span> ${esc(e.kind)}: ${esc(e.value || '—')}</li>`)
     .join('')}</ul></details>`;
 }
+
+// Refresh only the edited card's history, preserving unsaved names on the page.
+document.addEventListener('object-details-saved', ({ detail: { object, events } }) => {
+  eventsByObject.set(object.id, events);
+  const body = $('objects').querySelector(`[data-card="${CSS.escape(object.id)}"] .object-body`);
+  if (!body) return;
+  const history = body.querySelector('.card-history');
+  const expanded = history?.open;
+  history?.remove();
+  body.insertAdjacentHTML('beforeend', cardHistory(object));
+  if (expanded) body.querySelector('.card-history').open = true;
+});
 
 function visibleObjects() {
   const query = $('object-search').value.trim().toLowerCase();
@@ -329,6 +346,11 @@ async function refresh(saved = null) {
     if (saved) location.reload();
   }
 }
+
+document.addEventListener('face-separated', ({ detail }) => {
+  reviewId = detail.reviewId;
+  refresh(detail.object);
+});
 
 // Cards are not redrawn under someone typing a name: new detections show a
 // "Refresh" pill instead, and the counts in the tabs and top bar stay current.
@@ -502,5 +524,10 @@ $('sighting-filter').addEventListener('change', loadSightings);
   try { await setupHeader(); } catch { /* ignore */ }
   setSettingsEnabled();
   await refresh();
+  if (reviewId) {
+    const input = $('objects').querySelector(`[data-card="${CSS.escape(reviewId)}"] .object-name`);
+    input?.scrollIntoView({ block: 'center' });
+    input?.focus({ preventScroll: true });
+  }
   if (location.hash === '#settings') $('settings').scrollIntoView();
 })();

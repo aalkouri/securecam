@@ -380,6 +380,15 @@ confirmed examples can act as additional references during a name save.
 The live detection thresholds are independent. `alerts.merged_from` keeps
 pre-merge alerts and clips out of rolling consolidation until normal expiry.
 
+**Correcting faces** in the shared Details dialog moves one sighting and its
+linked alert to a separate person in Needs review. Both records remain listed
+with even one sighting. New alerts still use the normal threshold. Keep
+`sightings.face_embedding` private. For older sightings recover the face from
+the saved crop. Apply `face_exclusions` to live matches, merged examples and
+automatic name merges. Explicitly reusing the same name can rejoin records.
+Notes are editable here (240 characters, with history), independently of
+naming. Only show vehicle description fields on vehicles.
+
 ## Building layout (3D, three.js)
 
 The section is titled just **Layout**.
