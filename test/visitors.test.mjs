@@ -12,6 +12,7 @@ process.env.FFMPEG_PATH = path.join(dir, 'no-ffmpeg'); // alerts record no clips
 mock.method(console, 'warn', () => {});
 const { DetectionLoop } = await import('../server/detection.js');
 const db = await import('../server/database.js');
+const { faceForPerson } = await import('../server/detector.js');
 
 after(async () => {
   await new Promise((resolve) => setTimeout(resolve, 200)); // failed clip jobs
@@ -39,6 +40,48 @@ async function scan(...items) {
   await loop.saveAll(camera, items, now);
 }
 const alerts = () => db.listAlerts({ ownerId: owner });
+
+test('a bag, a nearby face, and a small or uncertain crop cannot be used as a face', () => {
+  const person = [100, 50, 140, 360];
+  const head = { box: [144, 56, 46, 56], confidence: 0.8 };
+  const rejected = [
+    { box: [112, 260, 65, 74], confidence: 0.96 },
+    { box: [255, 60, 42, 50], confidence: 0.91 },
+    { box: [143, 66, 20, 25], confidence: 0.95 },
+    { box: head.box, confidence: 0.66 },
+    { box: [120, 80, 100, 35], confidence: 0.88 },
+  ];
+  assert.equal(faceForPerson(person, rejected), null);
+  assert.equal(faceForPerson(person, [...rejected, head]), head);
+});
+
+const face = (embedding, x = 100) => found('person', [x, 90, 46, 56], 0.85, { embedding });
+
+test('live face matches require 60% and cannot drift via the previous picture', async () => {
+  await scan(face([1, 0]));
+  await scan(face([0.6, 0.8]));
+  assert.equal(db.counts(owner).tracked, 1);
+  // The third picture resembles the second, but not the original.
+  await scan(face([0, 1]));
+  assert.equal(db.counts(owner).tracked, 2);
+  assert.equal(db.listObjects(owner).length, 0);
+});
+
+test('weak similarities to a named person stay separate for review', async () => {
+  for (let i = 0; i < 3; i++) await scan(face([1, 0]));
+  const [person] = db.listObjects(owner);
+  db.renameObject(person.id, 'Visitor', owner);
+  for (let i = 0; i < 3; i++) await scan(face([0.5, Math.sqrt(0.75)]));
+  const [pending] = db.listObjects(owner);
+  assert.equal(pending.candidateOf, person.id);
+  assert.equal(db.getObject(person.id).sightings, 3);
+  assert.equal(pending.sightings, 3);
+});
+
+test('two faces in a single frame cannot claim the same identity', async () => {
+  for (let i = 0; i < 3; i++) await scan(face([1, 0]), face([0.8, 0.6], 280));
+  assert.deepEqual(db.listObjects(owner).map(o => o.sightings), [3, 3]);
+});
 
 test('someone walking up without a visible face alerts at once', async () => {
   await scan(body(270));

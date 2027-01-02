@@ -142,7 +142,7 @@ export class DetectionLoop {
     this.working = new Set(); // cameras being checked right now
     this.frameAt = new Map(); // camera id -> time of the last picture checked
     this.line = Promise.resolve(); // detection runs on one picture at a time
-    this.people = new Map(); // camera id -> where people were last seen, and when
+    this.people = new Map(); // camera id -> last time a body needed a 4K face check
     this.hunting = new Set(); // cameras whose 4K stills are being searched for faces
     this.stillFailedAt = new Map(); // camera id -> when its still last failed
   }
@@ -258,7 +258,7 @@ export class DetectionLoop {
     this.present.set(camera.id, { at: now, ids: present });
     const interval = this.intervalMs;
     this.parked.beginScan(camera.id, now, interval, found);
-    const people = [];
+    let needsFaces = false;
     for (const item of found) {
       if (item.weak) {
         this.parked.stillThere(camera.id, item, now);
@@ -269,7 +269,7 @@ export class DetectionLoop {
       const group = item.faceless ? 'person' : 'animal';
       if ((item.faceless || item.kind === 'cat' || item.kind === 'dog')
         && !this.visitors.seen(camera.id, group, item, now)) continue;
-      if (item.faceless) people.push(item);
+      if (item.faceless) needsFaces = true;
       if (item.faceless && now - (this.recognisedAt.get(camera.id) ?? -Infinity) < RECOGNISED_MS) continue;
       this.detections += 1;
       if (viewAt && isVehicle(item.kind)) item.view = viewAt(item.bbox);
@@ -277,11 +277,8 @@ export class DetectionLoop {
     }
     this.parked.checkVacancies(camera.id, found, now, interval, viewAt, (objectId, place) =>
       markVehicleDeparted(camera.ownerId ?? 1, objectId, place));
-    if (people.length) {
-      this.people.set(camera.id, {
-        at: Date.now(),
-        places: people.map(({ bbox: [x, y, w, h], frameWidth: fw, frameHeight: fh }) => [x / fw, y / fh, w / fw, h / fh]),
-      });
+    if (needsFaces) {
+      this.people.set(camera.id, Date.now());
       this.findFaces(camera);
     }
   }
@@ -296,7 +293,7 @@ export class DetectionLoop {
       let faces = 0;
       for (let i = 0; i < STILLS_PER_VISIT && faces < FACES_PER_VISIT; i += 1) {
         const seen = this.people.get(camera.id);
-        if (!seen || Date.now() - seen.at > PERSON_GONE_MS) break;
+        if (!seen || Date.now() - seen > PERSON_GONE_MS) break;
         const started = Date.now();
         let still;
         try {
@@ -310,9 +307,14 @@ export class DetectionLoop {
           // The small picture is a few seconds behind, and someone walking has
           // moved on since: find them in the still itself, where they are now.
           const preview = await sharp(still).resize(640).jpeg({ quality: 85 }).toBuffer();
-          const people = (await detect(preview)).filter((d) => d.kind === 'person' && !d.weak)
-            .map(({ bbox: [x, y, w, h], frameWidth: fw, frameHeight: fh }) => [x / fw, y / fh, w / fw, h / fh]);
-          const found = await facesInStill(still, people.length ? people : seen.places);
+          const people = (await detect(preview)).filter(d => d.kind === 'person' && !d.weak)
+            .map(d => {
+              const [x, y, w, h] = d.personBox ?? d.bbox;
+              return [x / d.frameWidth, y / d.frameHeight, w / d.frameWidth, h / d.frameHeight];
+            });
+          // Never search an old location when this still has no person there.
+          if (!people.length) return 0;
+          const found = await facesInStill(still, people);
           const at = Date.now();
           const present = new Set();
           for (const item of found) {
@@ -345,7 +347,8 @@ export class DetectionLoop {
     // one that is still parked somewhere else in it.
     if (standing && present.has(standing.id)) return;
     const elsewhere = isVehicle(item.kind)
-      ? new Set([...present, ...this.parked.standing(camera.id, now)]) : new Set();
+      ? new Set([...present, ...this.parked.standing(camera.id, now)])
+      : item.kind === 'person' ? present : new Set();
     const known = item.faceless ? getFacelessObject(owner) : standing;
     const match = known ? { object: known }
       : findMatch(owner, item.kind, item.embedding, item.fingerprint, elsewhere);

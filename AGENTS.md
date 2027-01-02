@@ -324,7 +324,13 @@ person, `findFaces` in `detection.js` asks a Reolink camera with a card access
 port for its 4K still (`Snap`, about 0.7s) about once a second while they stay
 (at most 40 stills or 4 faces a visit). The person is found again in the still
 (the small picture is seconds behind), and `facesInStill` in `detector.js` looks
-for a face there. Faces under 28 pixels or less than 0.6 sure are not used. On
+for a face there. Both feeds require at least 28 pixels per side, a face
+detection score of at least 0.70, and a face in the upper part of the body
+detected in that same frame. A stale body location or an object carried
+at waist level must never supply an identity. Each face is assigned once
+per frame. Live identification requires a direct cosine match of at least
+0.60 to a stored face. Keep the reference fixed so successive weak matches
+cannot gradually switch one person's record to someone else. On
 the owner's footage a woman walking away showed no face and a man reading his
 phone showed one in 2 of 23 seconds, so faces depend on people facing the camera.
 Bins and blurs filed as vehicles before the 0.5 rule are left out of the list
@@ -678,7 +684,7 @@ too old for `node:sqlite`). Caddy terminates HTTPS and proxies to
   VPN (Tailscale/WireGuard) or an HTTPS reverse proxy; don't expose the port
   directly.
 - Re-ID uses generic vehicle embeddings, not licence-plate recognition. The
-  vehicle similarity threshold is 0.80 cosine; the face threshold is 0.35.
+  vehicle similarity threshold is 0.80 cosine. The face threshold is 0.60.
   A 1-minute flicker guard and a 5-minute alert cooldown are tunable from the
   Detections page. Sightings stop accumulating while an object remains in view
   once it has crossed the threshold. The alert wording was designed around

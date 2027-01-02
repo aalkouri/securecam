@@ -46,7 +46,10 @@ const CONFIDENCE = 0.35;
 const WEAK_CONFIDENCE = 0.15;
 // Someone whose face is not visible has only the body to go by, so be surer.
 const BODY_CONFIDENCE = 0.45;
-const FACE_CONFIDENCE = 0.5;
+// A confident body is enough for a visitor alert. Identity needs a usable
+// face on both the small stream and the full-size still.
+const FACE_CONFIDENCE = 0.70;
+const FACE_MIN = 28;
 const NMS_IOU = 0.45;
 const FACE_PADDING = 0.15; // a little context around the face, but still a face shot
 
@@ -228,24 +231,27 @@ async function findFaces(session, tensor, meta) {
     const y2 = Math.min(meta.height, Math.round(output[i * 6 + 3] * sy));
     const width = x2 - x1;
     const height = y2 - y1;
-    if (width < 12 || height < 12) continue;
+    if (width < FACE_MIN || height < FACE_MIN) continue;
     found.push({ box: [x1, y1, width, height], confidence });
   }
   return nonMaxSuppression(found, 20);
 }
 
-function faceForPerson(personBox, faces) {
+export function faceForPerson(personBox, faces) {
   const [px, py, pw, ph] = personBox;
-  const cx = px + pw / 2;
-  const cy = py + ph / 2;
   let best = null;
   for (const face of faces) {
     const [fx, fy, fw, fh] = face.box;
-    const faceCx = fx + fw / 2;
-    const faceCy = fy + fh / 2;
-    // The face must sit inside the person box (centre + most of the face).
-    if (faceCx < px || faceCx > px + pw || faceCy < py || faceCy > py + ph) continue;
-    if (fw > pw * 1.2 || fh > ph * 1.2) continue;
+    if (face.confidence < FACE_CONFIDENCE || fw < FACE_MIN || fh < FACE_MIN) continue;
+    // A carried bag can look like a face. Require the head area of this
+    // specific body, even when a higher scoring candidate is nearby.
+    const cx = (fx + fw / 2 - px) / pw;
+    const cy = (fy + fh / 2 - py) / ph;
+    if (cx < 0.08 || cx > 0.92 || cy < 0 || cy > 0.40) continue;
+    if (fw > pw || fh > ph * 0.55 || fw / fh < 0.45 || fw / fh > 1.35) continue;
+    const insideWidth = Math.min(fx + fw, px + pw) - Math.max(fx, px);
+    const insideHeight = Math.min(fy + fh, py + ph) - Math.max(fy, py);
+    if (insideWidth * insideHeight < 0.75 * fw * fh) continue;
     if (!best || face.confidence > best.confidence) best = face;
     // Prefer the largest face when confidences are close.
     if (best && Math.abs(face.confidence - best.confidence) < 0.05
@@ -285,8 +291,6 @@ async function faceEmbedding(session, image, box) {
 // in the camera's full 4K still instead, around where the small picture saw
 // someone. `places` are boxes as fractions of the picture. Returns one item per
 // clear face, like detect() does for a face it finds.
-const STILL_FACE_CONFIDENCE = 0.6;
-const STILL_FACE_MIN = 28; // pixels: smaller faces give unreliable identities
 export async function facesInStill(buffer, places) {
   const { face, faceEmbed } = await loadModels();
   if (!face || !faceEmbed || !places.length) return [];
@@ -295,7 +299,7 @@ export async function facesInStill(buffer, places) {
   const { width: frameWidth, height: frameHeight } = info;
   const found = [];
   for (const [fx, fy, fw, fh] of places) {
-    // They may have walked on since the small picture: look a bit wider.
+    // Give the detector context, but only accept a face on the body in this still.
     const x = fx * frameWidth; const y = fy * frameHeight;
     const w = fw * frameWidth; const h = fh * frameHeight;
     const left = Math.max(0, Math.round(x - w * 0.75));
@@ -311,11 +315,9 @@ export async function facesInStill(buffer, places) {
       .extend({ right: INPUT - fitWidth, bottom: INPUT - fitHeight, background: '#727272' })
       .raw().toBuffer();
     const tensor = new ort.Tensor('float32', nchw(raw, INPUT, INPUT), [1, 3, INPUT, INPUT]);
-    const faces = (await findFaces(face, tensor, meta))
-      .filter((f) => f.confidence >= STILL_FACE_CONFIDENCE
-        && f.box[2] >= STILL_FACE_MIN && f.box[3] >= STILL_FACE_MIN);
-    if (!faces.length) continue;
-    const best = faces.sort((a, b) => b.confidence - a.confidence)[0];
+    const faces = await findFaces(face, tensor, meta);
+    const best = faceForPerson([x - left, y - top, w, h], faces);
+    if (!best) continue;
     const box = [best.box[0] + left, best.box[1] + top, best.box[2], best.box[3]];
     if (found.some((other) => iou(centred(other.bbox), centred(box)) > 0.3)) continue; // same face twice
     const embedding = await faceEmbedding(faceEmbed, picture(), box);
@@ -389,7 +391,7 @@ export async function detectFrame(buffer) {
 
   const kept = nonMaxSuppression(candidates, 40);
   const needsFaces = kept.some((item) => item.kind === 'person');
-  const faces = needsFaces ? await findFaces(face, tensor, meta) : [];
+  const faces = needsFaces && faceEmbed ? await findFaces(face, tensor, meta) : [];
   const detections = [];
 
   for (const item of kept) {
@@ -411,7 +413,7 @@ export async function detectFrame(buffer) {
     // People are told apart by their face only, never by their clothing. Without
     // a visible face it is still somebody, but nobody in particular.
     if (item.kind === 'person') {
-      const matched = faceForPerson(personBox, faces);
+      const matched = item.confidence >= BODY_CONFIDENCE && faceForPerson(personBox, faces);
       if (!matched) {
         if (item.confidence < BODY_CONFIDENCE) continue;
         detections.push({
@@ -427,11 +429,13 @@ export async function detectFrame(buffer) {
         });
         continue;
       }
+      faces.splice(faces.indexOf(matched), 1); // a face belongs to only one person in the frame
       const cropBox = paddedFace(matched.box, meta.width, meta.height);
       const snapshot = await sharp(buffer).extract(cropBox).jpeg({ quality: 88 }).toBuffer();
       detections.push({
         kind: 'person',
         confidence: matched.confidence,
+        personBox,
         bbox: matched.box,
         snapshot,
         fingerprint: null,

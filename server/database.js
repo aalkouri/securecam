@@ -14,12 +14,8 @@ export const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
 // seen more than twice. Records are still kept from the first sighting so
 // re-identification can build up a history.
 export const MIN_SIGHTINGS = 3;
-// Face embeddings (ArcFace) use a much lower cosine threshold than the vehicle
-// ReID model. Same person is typically >0.35; a stranger is around 0.
-export const FACE_THRESHOLD = 0.35;
-// A named person is only treated as the same person above 40% similarity.
-// Anything at or below that is shown again as a possible new person to name.
-export const REVIEW_MAX_SCORE = 0.40;
+// Require the same direct face similarity for live matches and naming.
+export const FACE_THRESHOLD = 0.60;
 const REVIEW_MIN_SCORE = 0.05;
 const REID_THRESHOLD = 0.80;
 // Applied only to records awaiting review when the owner saves a name.
@@ -950,18 +946,15 @@ function scoreRow(row, kind, embedding, fingerprint) {
     const similarity = cosine(embedding, json(row.embedding, null));
     if (similarity !== null) return similarity;
   }
-  if (fingerprint && row.fingerprint) {
+  if (kind !== 'person' && fingerprint && row.fingerprint) {
     const distance = hamming(fingerprint, row.fingerprint);
     if (distance <= 12) return 1 - distance / 64;
   }
   return null;
 }
 
-function thresholdFor(row, kind) {
-  // Once a person has a name, only a clear face match is silently folded into
-  // that record. A 40%-or-less match has to appear again for review.
-  if (row.named && kind === 'person') return REVIEW_MAX_SCORE;
-  return kind === 'person' ? FACE_THRESHOLD : REID_THRESHOLD;
+function matchesKind(kind, score) {
+  return kind === 'person' ? score >= FACE_THRESHOLD : score > REID_THRESHOLD;
 }
 
 // Pick the closest known object that is confident enough to absorb this image.
@@ -974,16 +967,16 @@ export function findMatch(ownerId, kind, embedding, fingerprint, except = new Se
   for (const row of candidates) {
     if (except.has(row.id)) continue;
     const score = scoreRow(row, kind, embedding, fingerprint);
-    if (score === null || score <= thresholdFor(row, kind)) continue;
+    if (!matchesKind(kind, score)) continue;
     if (!best || score > best.score) best = { object: objectRow(row), score };
   }
-  const examples = db.prepare(`SELECT e.object_id, e.embedding, e.fingerprint, o.named
+  const examples = db.prepare(`SELECT e.object_id, e.embedding, e.fingerprint
     FROM object_examples e JOIN objects o ON o.id = e.object_id
     WHERE o.owner_id = ? AND o.kind = ? AND o.archived = 0`).all(ownerId, kind);
   for (const row of examples) {
     if (except.has(row.object_id)) continue;
     const score = scoreRow(row, kind, embedding, fingerprint);
-    if (score === null || score <= thresholdFor(row, kind) || (best && score <= best.score)) continue;
+    if (!matchesKind(kind, score) || (best && score <= best.score)) continue;
     best = { object: getObject(row.object_id, ownerId), score };
   }
   return best;
@@ -998,7 +991,7 @@ export function findReviewCandidate(ownerId, kind, embedding, fingerprint) {
   let best = null;
   for (const row of candidates) {
     const score = scoreRow(row, kind, embedding, fingerprint);
-    if (score === null || score <= REVIEW_MIN_SCORE || score > REVIEW_MAX_SCORE) continue;
+    if (score === null || score <= REVIEW_MIN_SCORE || score >= FACE_THRESHOLD) continue;
     if (!best || score > best.score) best = { object: objectRow(row), score };
   }
   return best;
@@ -1340,7 +1333,10 @@ export function markVehicleDeparted(ownerId, objectId, place) {
 
 export function updateObjectSignature(id, embedding, fingerprint, seenAt, place) {
   db.prepare(`UPDATE objects SET last_seen_at = ?,
-              embedding = COALESCE(?, embedding),
+              -- Keep a fixed reference for faces. Replacing it on each hit
+              -- lets several marginal matches link two different people.
+              embedding = CASE WHEN kind = 'person' AND embedding IS NOT NULL THEN embedding
+                               ELSE COALESCE(?, embedding) END,
               fingerprint = COALESCE(?, fingerprint),
               vehicle_place = COALESCE(?, vehicle_place) WHERE id = ?`)
     .run(seenAt, embedding ? JSON.stringify(embedding) : null, fingerprint || null,
