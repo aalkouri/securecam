@@ -58,7 +58,7 @@
             <strong>${esc(o.name)}</strong>
             <span class="identifier">${esc(o.identifier)}</span>
             <span class="detail-chip">${esc(o.kind)}</span>
-            ${o.named ? '<span class="detail-chip">Named</span>' : '<span class="detail-chip pending">Needs review</span>'}
+            ${o.named ? '<span class="detail-chip">Named</span>' : o.needsReview ? '<span class="detail-chip pending">Needs review</span>' : ''}
             ${o.archived ? '<span class="detail-chip archived">Archived</span>' : ''}
           </div>
           <button type="button" class="icon" data-details-close title="Close" aria-label="Close">✕</button>

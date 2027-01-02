@@ -1606,6 +1606,7 @@ const clipVideo = document.getElementById('clip-video');
 const clipStill = document.getElementById('clip-still');
 const clipTitle = document.getElementById('clip-title');
 const clipNote = document.getElementById('clip-note');
+const clipRecording = document.getElementById('clip-recording');
 const clipClose = document.getElementById('clip-close');
 let lastAlertId = null;
 let latestAlerts = [];
@@ -1637,6 +1638,11 @@ function visibleAlerts() {
       || String(b.lastSeen || b.createdAt).localeCompare(String(a.lastSeen || a.createdAt)));
 }
 
+function alertCamera(alert) {
+  if (!alert?.cameraId || !Number.isFinite(Date.parse(alert.lastSeen || alert.createdAt))) return null;
+  return cameras.find((c) => c.id === alert.cameraId && c.enabled && c.apiPort);
+}
+
 function renderAlertList() {
   document.getElementById('alerts-unread').textContent = unreadAlerts ? `· ${unreadAlerts} unread` : '· all read';
   ackAllAlerts.disabled = !unreadAlerts;
@@ -1647,14 +1653,20 @@ function renderAlertList() {
       const repeats = Number(a.repeats) > 1 ? ` · seen ${a.repeats} times` : '';
       const last = a.lastSeen && a.lastSeen !== a.createdAt ? `, last ${ui.time(a.lastSeen)}` : '';
       return `
-        <button type="button" class="alert-item ${a.ack ? 'acked' : 'unread'}" data-alert="${a.id}">
-          ${a.snapshot ? `<img src="${snapshotUrl(a.snapshot)}" alt="" class="alert-thumb">` : '<span class="alert-thumb"></span>'}
-          <span class="alert-text">
-            <strong>${a.ack ? '' : '<span class="unread-dot" aria-label="Unread"></span>'}${esc(ui.alertText(a))}</strong>
-            <span class="hint">${esc(ui.when(a.createdAt))}${esc(last)}${esc(repeats)}${a.zoneName ? ` · ${esc(a.zoneName)}` : ''}</span>
-          </span>
-          <span class="alert-play">${a.hasClip ? '▶ Clip' : 'Picture'}</span>
-        </button>`;
+        <div class="alert-row">
+          <button type="button" class="alert-item ${a.ack ? 'acked' : 'unread'}" data-alert="${a.id}">
+            <span class="alert-play">
+              ${a.snapshot ? `<img src="${snapshotUrl(a.snapshot)}" alt="" class="alert-thumb">` : '<span class="alert-thumb"></span>'}
+              ${a.hasClip ? '▶ Clip' : 'Picture'}
+            </span>
+            <span class="alert-text">
+              <strong>${a.ack ? '' : '<span class="unread-dot" aria-label="Unread"></span>'}${esc(ui.alertText(a))}</strong>
+              <span class="hint">${esc(ui.when(a.createdAt))}${esc(last)}${esc(repeats)}${a.zoneName ? ` · ${esc(a.zoneName)}` : ''}</span>
+            </span>
+          </button>
+          ${alertCamera(a) ? `<button type="button" class="alert-recording" data-alert="${a.id}"
+            aria-label="View full clip for ${esc(ui.alertText(a))}, ${esc(ui.when(a.lastSeen || a.createdAt))}">View full clip</button>` : ''}
+        </div>`;
     }).join('')
     : latestAlerts.length
       ? `<div class="empty-state"><p>No alerts match${query ? ` “${esc(query)}”` : ' this filter'}.</p>
@@ -1700,7 +1712,9 @@ function showToast(alert) {
 }
 
 function openClip(alert) {
+  if (!clipModal.classList.contains('hidden')) closeClip();
   activeClipAlert = alert;
+  clipRecording.classList.toggle('hidden', !alertCamera(alert));
   clipTitle.textContent = alert.title || `${ui.alertText(alert)} · ${ui.when(alert.createdAt)}`;
   const hasStill = Boolean(alert.snapshot);
   const playable = Boolean(alert.clipUrl || alert.hasClip);
@@ -1731,16 +1745,31 @@ function closeClip() {
   clipVideo.removeAttribute('src');
   clipVideo.load();
   clipModal.classList.add('hidden');
+  clipRecording.classList.add('hidden');
   cardClipClosed();
   activeClipAlert = null;
 }
 
-async function viewAlert(alert) {
+async function acknowledgeAlert(alert) {
   try {
     await api('/api/alerts/ack', { method: 'POST', body: JSON.stringify({ ids: [alert.id] }) });
   } catch { /* still let the user view the media */ }
   pollAlerts();
-  openClip(alert);
+}
+
+function viewAlert(alert, full = false) {
+  acknowledgeAlert(alert);
+  if (full) openAlertRecording(alert);
+  else openClip(alert);
+}
+
+function openAlertRecording(alert) {
+  const camera = alertCamera(alert);
+  if (!camera) return showNotice('Recordings are unavailable for this camera.');
+  if (activeClipAlert) closeClip();
+  if (focus.camera?.id !== camera.id) openFocus(camera);
+  // A repeated alert's preview belongs to its latest sighting.
+  setCardOpen(true, new Date(alert.lastSeen || alert.createdAt));
 }
 
 // On this page Alerts opens the panel; on the others it links to /#alerts.
@@ -1785,8 +1814,9 @@ alertsList.addEventListener('click', async (e) => {
   if (!button) return;
   const alert = latestAlerts.find((a) => a.id === Number(button.dataset.alert));
   setAlertsOpen(false);
-  if (alert) viewAlert(alert);
+  if (alert) viewAlert(alert, button.classList.contains('alert-recording'));
 });
+clipRecording.addEventListener('click', () => openAlertRecording(activeClipAlert));
 clipClose.addEventListener('click', closeClip);
 clipModal.addEventListener('click', (e) => { if (e.target === clipModal) closeClip(); });
 clipVideo.addEventListener('error', () => {

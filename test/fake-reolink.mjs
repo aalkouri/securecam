@@ -23,6 +23,7 @@ export function createFakeCamera({ mp4 = Buffer.from('\0\0\0\x08ftypfake'), smal
   function reply(cmd, { param, action }) {
     const ok = (value, extra = {}) => [{ cmd, code: 0, value, ...extra }];
     switch (cmd) {
+      case 'GetTime': return ok({ Time: state.clock });
       case 'Search': {
         const s = param.Search;
         if (s.onlyStatus) {

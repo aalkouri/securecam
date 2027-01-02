@@ -805,6 +805,10 @@ const LISTED = `(o.sightings >= ${MIN_SIGHTINGS} AND o.faceless = 0
   AND (o.named = 1 OR o.kind NOT IN ('car', 'truck', 'bus', 'motorcycle', 'bicycle')
     OR EXISTS (SELECT 1 FROM sightings x WHERE x.object_id = o.id AND x.confidence >= 0.5)))`;
 
+// Vehicles remain in Vehicles and in sightings, but never enter Needs review.
+const NEEDS_REVIEW = `(o.kind IN ('person', 'cat', 'dog') AND o.named = 0 AND o.archived = 0
+  AND o.faceless = 0 AND o.sightings >= ${MIN_SIGHTINGS})`;
+
 function objectRow(row) {
   if (!row) return null;
   return {
@@ -813,6 +817,7 @@ function objectRow(row) {
     kind: row.kind,
     name: row.name,
     named: Boolean(row.named),
+    needsReview: Boolean(row.needs_review),
     archived: Boolean(row.archived),
     faceless: Boolean(row.faceless),
     candidateOf: row.candidate_of || null,
@@ -835,20 +840,18 @@ function objectRow(row) {
   };
 }
 
-const LATEST = `o.*,
+const LATEST = `o.*, ${NEEDS_REVIEW} AS needs_review,
   (SELECT name FROM objects p WHERE p.id = o.candidate_of) AS candidate_name,
   (SELECT s.snapshot FROM sightings s WHERE s.object_id = o.id ORDER BY s.seen_at DESC LIMIT 1) AS latest_snapshot,
   (SELECT s.camera_name FROM sightings s WHERE s.object_id = o.id ORDER BY s.seen_at DESC LIMIT 1) AS latest_camera,
   (SELECT s.confidence FROM sightings s WHERE s.object_id = o.id ORDER BY s.seen_at DESC LIMIT 1) AS latest_confidence`;
 
-// Named objects have already been dealt with. They stay in the database and in
-// alerts, but only still-unnamed objects (including low-confidence possible
-// matches to a named person) appear in the default naming view. `all` includes
-// named objects; `archived` switches to the archive instead of active objects.
+// The default view is Needs review. Explicit kind filters can still request
+// unnamed vehicles. 'all' includes named records and all listed vehicle kinds.
 export function listObjects(ownerId, kind, all = false, archived = false) {
   const where = ['o.owner_id = ?', LISTED, 'o.archived = ?'];
   const args = [ownerId, archived ? 1 : 0];
-  if (!all) where.push('o.named = 0');
+  if (!all) where.push(kind || archived ? 'o.named = 0' : NEEDS_REVIEW);
   if (kind) { where.push('o.kind = ?'); args.push(kind); }
   const rows = db.prepare(`SELECT ${LATEST} FROM objects o WHERE ${where.join(' AND ')}
     ORDER BY last_seen_at DESC, created_at DESC`).all(...args);
@@ -1720,8 +1723,7 @@ export function ackAlerts(ownerId, ids, all = false) {
 
 export function counts(ownerId) {
   return {
-    // "Needs review": the same objects the Detections page lists unnamed.
-    objects: db.prepare(`SELECT COUNT(*) AS n FROM objects o WHERE o.owner_id = ? AND ${LISTED} AND o.named = 0 AND o.archived = 0`).get(ownerId).n,
+    objects: db.prepare(`SELECT COUNT(*) AS n FROM objects o WHERE o.owner_id = ? AND ${NEEDS_REVIEW}`).get(ownerId).n,
     tracked: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 0').get(ownerId).n,
     archived: db.prepare('SELECT COUNT(*) AS n FROM objects WHERE owner_id = ? AND archived = 1').get(ownerId).n,
     sightings: db.prepare(`SELECT COUNT(*) AS n FROM sightings s JOIN objects o ON o.id = s.object_id WHERE o.owner_id = ? AND ${LISTED}`).get(ownerId).n,

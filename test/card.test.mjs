@@ -40,6 +40,18 @@ test('lists a whole day even when the camera cuts the answer short', async () =>
   assert.deepEqual(await reolink.recordingDays(cam, '2026-12'), ['2026-12-18', '2026-12-19']);
 });
 
+test('the card clock maps UTC alerts to the camera day, including minutes east or west', async () => {
+  const { cam, state } = await camera();
+  for (const offset of [-480, 330]) {
+    const date = new Date(Date.now() + offset * 60_000);
+    state.clock = {
+      year: date.getUTCFullYear(), mon: date.getUTCMonth() + 1, day: date.getUTCDate(),
+      hour: date.getUTCHours(), min: date.getUTCMinutes(), sec: date.getUTCSeconds(),
+    };
+    assert.equal(await reolink.clockOffsetMinutes(cam), offset);
+  }
+});
+
 test('parallel requests share one sign-in, and an expired token is renewed', async () => {
   const { cam, state } = await camera();
   await Promise.all([reolink.storage(cam), reolink.zoom(cam), reolink.motion(cam)]);
@@ -92,6 +104,18 @@ test('finds the small copy of a recording by its time', async () => {
   assert.match(await reolink.findSmallCopy(cam, second.start, second.end), /RecS01_20261219_081100/);
   assert.equal(await reolink.findSmallCopy(cam, none.start, none.end), null);
   await assert.rejects(reolink.findSmallCopy(cam, 'yesterday', first.end), /Unknown recording/);
+});
+
+test('alert playback falls back to the main recording if the small copy misses the alert', async () => {
+  const clip = fakeClip('2026-12-19', 8, 10);
+  const small = smallCopy(clip);
+  small.EndTime = { ...clip.EndTime, sec: 18 };
+  const { cam } = await camera({ clips: [clip, small] });
+  const [main] = await reolink.listRecordings(cam, '2026-12-19');
+  assert.equal(await reolink.findSmallCopy(cam, main.start, main.end, '2026-12-19T08:10:19'), null);
+  assert.equal(await reolink.findSmallCopy(cam, main.start, main.end, '2026-12-19T08:10:17'), small.name);
+  small.EndTime.sec = 12;
+  assert.equal(await reolink.findSmallCopy(cam, main.start, main.end, '2026-12-19T08:10:10'), null);
 });
 
 test('refuses recording names that are not recordings', () => {

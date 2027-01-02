@@ -117,12 +117,10 @@ $('detection-save').addEventListener('click', async () => {
 // ---------- objects ----------
 const inGroup = (o, group) => GROUPS[group]?.includes(o.kind);
 
-// Needs review: not yet named, whatever it is. The People, Vehicles and
-// Animals tabs list everything of that kind, named first, and say how many of
-// those still need review.
+// Only people and pets enter Needs review. The other tabs include named records.
 function objectsFor(group) {
   if (group === 'archived') return archivedObjects;
-  if (!group) return allObjects.filter((o) => !o.named && !o.faceless);
+  if (!group) return allObjects.filter((o) => o.needsReview);
   return allObjects.filter((o) => inGroup(o, group))
     .sort((a, b) => (b.named - a.named) || String(b.lastSeen).localeCompare(String(a.lastSeen)));
 }
@@ -143,7 +141,7 @@ function emptyMessage(query) {
   }
   const on = lastStatus?.enabled;
   if (currentGroup === 'archived') return '<div class="empty-state"><p>Nothing archived. Anything you ignore goes here and can be brought back.</p></div>';
-  if (!currentGroup) return '<div class="empty-state"><p>Nothing needs review. Everything seen has a name or was ignored.</p></div>';
+  if (!currentGroup) return '<div class="empty-state"><p>No people or pets need review.</p></div>';
   const what = GROUP_WORDS[currentGroup];
   return `<div class="empty-state"><p>No ${what} detected yet. ${on
     ? 'Detection is on — we\'ll alert you here.'
@@ -168,7 +166,7 @@ function objectCard(o, archivedView) {
         </form>
         <div class="card-tags">
           <span class="detail-chip">${esc(kind)}</span>
-          ${o.faceless ? '<span class="detail-chip">Every visit alerts</span>' : o.named ? '<span class="detail-chip">Named</span>' : '<span class="detail-chip pending">Needs review</span>'}
+          ${o.faceless ? '<span class="detail-chip">Every visit alerts</span>' : o.named ? '<span class="detail-chip">Named</span>' : o.needsReview ? '<span class="detail-chip pending">Needs review</span>' : ''}
           ${archivedView ? '<span class="detail-chip archived">Archived</span>' : ''}
         </div>
         <div class="object-dates"><strong>Last seen</strong> ${esc(when(o.lastSeen || o.firstSeen))}<br><span class="hint">First seen ${esc(when(o.firstSeen))}</span></div>
@@ -213,9 +211,9 @@ function renderObjects() {
       ? `${group.length} to review. Saving a name merges matches of 60% or higher within the same type. Reuse a name to group records.`
       : '';
   } else {
-    const review = group.filter((o) => !o.named).length;
+    const unnamed = group.filter((o) => !o.named).length;
     note.textContent = group.length
-      ? `All ${GROUP_WORDS[currentGroup]}: ${group.length - review} named, ${review} need${review === 1 ? 's' : ''} review.`
+      ? `${group.length - unnamed} named · ${unnamed} ${currentGroup === 'vehicles' ? 'unnamed' : 'to review'}`
       : '';
   }
   const bulk = $('ignore-all');

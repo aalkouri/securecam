@@ -130,6 +130,9 @@ export function registerCardRoutes(app, findCamera) {
   // asked one thing at a time rather than in parallel: it is a small device.
   route('get', '', async (cam, req, res) => {
     const info = { storage: await reolink.storage(cam) };
+    if (req.query.clock === '1') {
+      info.clockOffsetMinutes = await reolink.clockOffsetMinutes(cam).catch(() => null);
+    }
     for (const key of ['motion', 'zoom', 'recording']) {
       try { info[key] = await reolink[key](cam); } catch { info[key] = null; }
     }
@@ -149,7 +152,7 @@ export function registerCardRoutes(app, findCamera) {
     // A small copy opens within seconds. Without one, go straight to the full
     // recording; the reply's `variant` tells the page which it got.
     if (req.body?.small) {
-      const small = await reolink.findSmallCopy(cam, req.body.start, req.body.end);
+      const small = await reolink.findSmallCopy(cam, req.body.start, req.body.end, req.body.alertTime);
       if (small) {
         const file = await prepare(cam, small, 'small');
         return res.json({ url: `/api/cameras/${cam.id}/card/file/${file}`, variant: 'small' });

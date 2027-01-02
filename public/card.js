@@ -8,6 +8,7 @@ const card = {
   camera: null,
   token: 0, // bumps whenever the panel moves on, so late replies are ignored
   date: null,
+  offset: null,
   clips: [],
   seen: [], // people and vehicles detected by this camera that day
 };
@@ -20,6 +21,19 @@ function localDay(date = new Date()) {
 function shiftDay(day, by) {
   const [y, m, d] = day.split('-').map(Number);
   return localDay(new Date(y, m - 1, d + by));
+}
+
+// The SD card indexes local wall-clock seconds. Older cameras that don't
+// report their clock keep the original browser-local convention.
+function cameraStamp(at = new Date()) {
+  const minutes = card.offset ?? -at.getTimezoneOffset();
+  return new Date(at.getTime() + minutes * 60_000).toISOString().slice(0, 19);
+}
+
+function cardMidnight(day) {
+  const local = day + 'T00:00:00';
+  return card.offset === null ? new Date(local).toISOString()
+    : new Date(Date.parse(local + 'Z') - card.offset * 60_000).toISOString();
 }
 
 // Times arrive as the camera's own clock, "2026-12-19T08:15:00", no time zone.
@@ -39,12 +53,12 @@ function setCardNote(text) {
   cardEl('note').textContent = text || '';
 }
 
-function setCardOpen(open) {
+function setCardOpen(open, alertAt = null) {
   cardEl('panel').classList.toggle('hidden', !open);
   focus.el.classList.toggle('with-card', open);
   cardEl('btn').setAttribute('aria-expanded', String(open));
   card.token += 1;
-  if (open) loadCard();
+  if (open) loadCard(alertAt);
 }
 
 // Called by app.js when the full view opens and closes.
@@ -70,10 +84,12 @@ function renderRecording(rec) {
   ].filter(Boolean).join(' ');
 }
 
-async function loadCard() {
+async function loadCard(alertAt) {
   const token = ++card.token;
-  // Today is shown straight away; the clips follow once the card answers.
-  cardEl('date').value = localDay();
+  card.offset = null;
+  card.date = localDay(alertAt || new Date());
+  cardEl('panel').scrollTop = 0;
+  cardEl('date').value = card.date;
   cardEl('date').max = localDay();
   cardEl('next').disabled = true;
   setCardNote('Reading the SD card…');
@@ -81,8 +97,9 @@ async function loadCard() {
   cardEl('list').textContent = '';
   cardEl('timeline').textContent = '';
   try {
-    const info = await cardApi('');
+    const info = await cardApi('?clock=1');
     if (token !== card.token) return;
+    card.offset = info.clockOffsetMinutes ?? null;
     setCardNote('');
     if (info.zoom) {
       const slider = cardEl('zoom');
@@ -92,26 +109,29 @@ async function loadCard() {
       cardEl('zoom-box').classList.remove('hidden');
     }
     renderRecording(info.recording);
-    if (!info.storage?.[0]) setCardNote('No SD card found in this camera.');
-    await loadCardDay(localDay());
+    if (!info.storage?.[0]) {
+      setCardNote('No SD card found in this camera.');
+      return;
+    }
+    await loadCardDay(cameraStamp(alertAt || new Date()).slice(0, 10), alertAt);
   } catch (err) {
     if (token === card.token) setCardNote(err.message);
   }
 }
 
-async function loadCardDay(day) {
+async function loadCardDay(day, alertAt = null) {
   const token = ++card.token;
   card.date = day;
   card.clips = [];
   card.seen = [];
   cardEl('date').value = day;
-  cardEl('date').max = localDay();
-  cardEl('next').disabled = day >= localDay();
+  cardEl('date').max = cameraStamp().slice(0, 10);
+  cardEl('next').disabled = day >= cardEl('date').max;
+  setCardNote('');
   cardEl('timeline').textContent = '';
   cardEl('list').innerHTML = '<p class="hint">Reading the card…</p>';
-  const [y, m, d] = day.split('-').map(Number);
-  const since = new Date(y, m - 1, d).toISOString();
-  const until = new Date(y, m - 1, d + 1).toISOString();
+  const since = cardMidnight(day);
+  const until = cardMidnight(shiftDay(day, 1));
   try {
     const [clips, seen] = await Promise.all([
       cardApi(`/clips?date=${day}`),
@@ -122,9 +142,30 @@ async function loadCardDay(day) {
     card.clips = clips.filter((clip) => clip.start && clip.end);
     card.seen = seen;
     renderCardClips();
+    if (alertAt) playAlertRecording(alertAt, token);
   } catch (err) {
     if (token === card.token) cardEl('list').innerHTML = `<p class="hint">${esc(err.message)}</p>`;
   }
+}
+
+function playAlertRecording(at, token) {
+  // Never substitute a nearby recording for an alert. At a shared boundary
+  // choose the newer recording, which starts at the alert.
+  const stamp = cameraStamp(at);
+  const index = card.clips.findIndex((clip) => clip.start <= stamp && stamp <= clip.end);
+  if (index < 0) {
+    const age = Date.now() - at.getTime();
+    if (age >= 0 && age < 180_000) {
+      setCardNote('The camera may still be saving this recording. Checking again in 15 seconds…');
+      setTimeout(() => {
+        if (token === card.token) loadCardDay(card.date, at);
+      }, 15_000);
+    } else {
+      setCardNote(`No memory card recording covers this alert at ${ui.time(ui.cameraTime(stamp))}.`);
+    }
+    return;
+  }
+  fetchCardClip(card.clips[index], false, stamp);
 }
 
 // "2 min", "under a minute": no seconds in the list.
@@ -137,7 +178,8 @@ function clipLength(clip) {
 // "8:14 AM", plus "(25 min ago)" for the last few hours of today.
 function clipTimeLabel(stamp) {
   const at = ui.cameraTime(stamp);
-  const recent = card.date === localDay() && Date.now() - at.getTime() < 6 * 3_600_000;
+  const recent = card.date === localDay() && (card.offset ?? -at.getTimezoneOffset()) === -at.getTimezoneOffset()
+    && Date.now() - at.getTime() < 6 * 3_600_000;
   return recent ? `${ui.time(at)} (${ui.ago(at)})` : ui.time(at);
 }
 
@@ -145,12 +187,12 @@ const hourLabel = (hour) => new Date(2000, 0, 1, hour).toLocaleTimeString([], { 
 
 // The clip recording at `at`, or the closest one within two minutes of it.
 function clipAt(at) {
-  const t = at.getTime();
+  const t = Date.parse(cameraStamp(at) + 'Z');
   let best = -1;
   let bestGap = 120_000;
   card.clips.forEach((clip, i) => {
-    const start = ui.cameraTime(clip.start).getTime();
-    const end = ui.cameraTime(clip.end).getTime();
+    const start = Date.parse(clip.start + 'Z');
+    const end = Date.parse(clip.end + 'Z');
     const gap = t < start ? start - t : t > end ? t - end : 0;
     if (gap <= bestGap) { best = i; bestGap = gap; }
   });
@@ -171,11 +213,11 @@ function renderCardClips() {
       hours.get(hour).push(i);
     });
     cardEl('list').innerHTML = [...hours.keys()].sort((a, b) => b - a).map((hour) => {
-      const seen = card.seen.filter((s) => new Date(s.seenAt).getHours() === hour).slice(0, 6);
+      const seen = card.seen.filter((s) => Number(cameraStamp(new Date(s.seenAt)).slice(11, 13)) === hour).slice(0, 6);
       const thumbs = seen.map((s) => {
         const at = new Date(s.seenAt);
         const who = ui.isIdentifier(s.objectName) ? (KIND_NAMES[s.kind] || 'Seen') : s.objectName;
-        const label = `${who} · ${ui.time(at)}`;
+        const label = `${who} · ${ui.time(ui.cameraTime(cameraStamp(at)))}`;
         const index = clipAt(at);
         return `<button type="button" class="card-thumb" ${index >= 0 ? `data-play="${index}"` : 'disabled'}
           title="${esc(label)}${index >= 0 ? '' : ' (no recording at that time)'}">
@@ -224,19 +266,20 @@ let cardClip = null; // the card recording in the player: { camera, clip }
 
 // Called by app.js when the player closes.
 function cardClipClosed() {
+  if (cardClip) clipVideo.muted = cardClip.wasMuted;
   cardClip = null;
   clipFull.classList.add('hidden');
 }
 
-async function fetchCardClip(clip, original) {
+async function fetchCardClip(clip, original, alertTime) {
   const { camera } = card;
-  const token = card.token;
+  const token = ++card.token;
   const at = ui.time(ui.cameraTime(clip.start));
   setCardNote(original
     ? `Copying the ${at} recording in full quality. This takes about as long as the clip lasts.`
     : `Opening the ${at} recording…`);
   try {
-    const { url, variant } = await prepareClip(camera, clip, original ? { original } : { small: true });
+    const { url, variant } = await prepareClip(camera, clip, original ? { original } : { small: true, alertTime });
     if (token !== card.token) return;
     setCardNote('');
     const label = `${camera.name} · ${ui.when(ui.cameraTime(clip.start))}`;
@@ -249,7 +292,13 @@ async function fetchCardClip(clip, original) {
       return;
     }
     if (document.fullscreenElement) await document.exitFullscreen();
-    cardClip = { camera, clip };
+    if (token !== card.token || activeClipAlert) return;
+    const opened = { camera, clip, wasMuted: clipVideo.muted };
+    cardClip = opened;
+    cardEl('list').querySelector('[aria-current]')?.removeAttribute('aria-current');
+    const row = cardEl('list').querySelector(`.card-clip [data-play="${card.clips.indexOf(clip)}"]`);
+    row?.setAttribute('aria-current', 'true');
+    if (alertTime) row?.scrollIntoView({ block: 'center' });
     clipTitle.textContent = label;
     clipStill.classList.add('hidden');
     clipVideo.classList.remove('hidden');
@@ -257,8 +306,12 @@ async function fetchCardClip(clip, original) {
     clipFull.disabled = false;
     clipNote.textContent = variant === 'small' ? `${CARD_CLIP_NOTE} Low resolution.` : CARD_CLIP_NOTE;
     clipModal.classList.remove('hidden');
+    // Mobile browsers may block audible autoplay after the camera responds.
+    if (alertTime) clipVideo.muted = true;
     clipVideo.src = url;
-    clipVideo.play()?.catch(() => {});
+    clipVideo.play()?.catch(() => {
+      if (cardClip === opened) clipNote.textContent = 'Tap Play to start the memory card recording.';
+    });
   } catch (err) {
     if (token === card.token) setCardNote(err.message);
   }

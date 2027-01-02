@@ -166,7 +166,7 @@ and for a clear gap between this area and the building layout.
 From a customer walkthrough (Dec 2026). Phase 2, a redesign, is not done.
 
 - **One top bar on every signed-in page:** `Live | Alerts | Recordings |
-  People & vehicles | Settings | Help`, the building list and an account menu
+  People & vehicles`, the building list and an account menu
   (avatar, Settings / Security / Help / Sign out). Its markup is written out in
   each page's HTML (index, detections, zones, settings, help) with
   `aria-current` on the page's item, so nothing moves after loading; `nav.js`
@@ -215,7 +215,12 @@ shows pictures of who that camera saw in each hour (`/api/sightings` with
   with status 401 (the page would treat that as signed out).
 - One sign-in is shared per camera, and a refused password is not retried for a
   minute, because cameras limit sessions and lock out.
-- Clip times are the camera's own clock, without a time zone.
+- Clip times are the camera's own clock, without a time zone. The Recordings
+  panel requests its UTC offset via GetTime, falling back to browser local time.
+- **View full clip** on alerts and their previews opens Recordings for the
+  alert camera at the latest sighting. Only play an interval covering that
+  second, including when choosing a smaller copy. A new alert can precede the
+  card index, so check every 15 seconds until the alert is three minutes old.
 - A clip is copied to `data/card-cache/` (6 hours, 2 GB at most), then re-tagged
   for H.265 browsers or converted to 1080p H.264. Downloads are the original.
 - Playing opens the small 640x360 copy the camera keeps of each recording
@@ -355,7 +360,8 @@ asked for this explicitly after seeing a first-sighting popup. `MIN_SIGHTINGS`
 in `server/database.js` is 3 and gates the objects/sightings/alerts API queries
 *and* alert creation. Records are still written from the first sighting so
 re-identification has a history — only the UI and alerts stay quiet. The
-top bar's **People & vehicles** item (badge: how many need review) links to
+top bar's **People & vehicles** item (badge counts only unnamed people, cats
+and dogs in **Needs review**; vehicles stay in their own tab) links to
 `/detections.html`, where the owner names objects and browses sightings. Embeddings are only stored
 server-side — API responses never include them. Model files are downloaded once
 from the pinned Ultralytics release into `data/models/` and verified by SHA-256.

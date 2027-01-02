@@ -36,6 +36,21 @@ function record(embedding, { owner = 1, kind = 'person', n = 3, confidence = 0.9
   return db.getObject(o.id, owner);
 }
 
+test('Needs review and its badge include only people and pets, keeping vehicles available separately', () => {
+  const kinds = ['person', 'cat', 'dog', 'car', 'truck', 'bus', 'motorcycle', 'bicycle'];
+  for (const kind of kinds) record(face, { kind });
+  record(face, { owner: 2 });
+  const review = db.listObjects(1);
+  assert.deepEqual(review.map(o => o.kind).sort(), ['cat', 'dog', 'person']);
+  assert.equal(db.counts(1).objects, review.length);
+  const all = db.listObjects(1, null, true);
+  assert.equal(all.length, kinds.length);
+  assert.deepEqual(all.filter(o => o.needsReview), review);
+  const [car] = db.listObjects(1, 'car');
+  assert.equal(db.getObject(car.id).needsReview, false);
+  assert.equal(db.counts(1).alerts, kinds.length);
+});
+
 test('saving a name checks the whole review list, including exactly 60%, without chaining', () => {
   const source = record(face);
   const exact = record([3, 4, 0]);

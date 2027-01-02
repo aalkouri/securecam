@@ -168,6 +168,14 @@ function stamp(t) {
   return `${t.year}-${pad(t.mon)}-${pad(t.day)}T${pad(t.hour)}:${pad(t.min)}:${pad(t.sec)}`;
 }
 
+// Search uses the camera's wall clock. Measure its UTC offset so an alert
+// still opens the right day when viewed from a different time zone.
+export async function clockOffsetMinutes(cam) {
+  const reply = await command(cam, 'GetTime', {});
+  const wall = parseStamp(stamp(reply.value?.Time));
+  return Math.round((wall - Date.now()) / 60_000);
+}
+
 function parseDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
   if (!match) throw new ReolinkError('Choose a valid date.');
@@ -245,9 +253,10 @@ function parseStamp(value) {
 // The camera saves a small copy next to each recording, under another name and
 // starting a few seconds off. Returns the name of the one that covers the same
 // time as the recording from `start` to `end`, or null.
-export async function findSmallCopy(cam, start, end) {
+export async function findSmallCopy(cam, start, end, alertTime) {
   const from = parseStamp(start);
   const to = parseStamp(end);
+  const at = alertTime ? parseStamp(alertTime) : null;
   const time = (ms) => {
     const d = new Date(ms);
     return {
@@ -261,7 +270,12 @@ export async function findSmallCopy(cam, start, end) {
   for (const file of reply.value?.SearchResult?.File || []) {
     if (file.type && file.type !== 'sub') continue;
     try {
-      const shared = Math.min(to, parseStamp(stamp(file.EndTime))) - Math.max(from, parseStamp(stamp(file.StartTime)));
+      const smallFrom = parseStamp(stamp(file.StartTime));
+      const smallTo = parseStamp(stamp(file.EndTime));
+      // The full-clip action needs the entire recording. Allow the normal
+      // few seconds of skew between the two streams, but reject partial copies.
+      if (at !== null && (at < smallFrom || at > smallTo || smallFrom > from + 3000 || smallTo < to - 3000)) continue;
+      const shared = Math.min(to, smallTo) - Math.max(from, smallFrom);
       if (shared >= most) { best = checkRecordingName(file.name); most = shared; }
     } catch { /* not a recording */ }
   }
