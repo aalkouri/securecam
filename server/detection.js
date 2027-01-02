@@ -342,6 +342,7 @@ export class DetectionLoop {
     const seenAt = new Date(now).toISOString();
     // A parked vehicle is known by its place; everything else by its looks.
     const spot = isVehicle(item.kind) ? this.parked.match(camera.id, item, now) : null;
+    if (spot?.obscured) return;
     const standing = spot && getObject(spot.objectId, owner);
     // One vehicle cannot be in two places: not again in this picture, and not
     // one that is still parked somewhere else in it.
@@ -351,7 +352,7 @@ export class DetectionLoop {
       : item.kind === 'person' ? present : new Set();
     const known = item.faceless ? getFacelessObject(owner) : standing;
     const match = known ? { object: known }
-      : findMatch(owner, item.kind, item.embedding, item.fingerprint, elsewhere);
+      : findMatch(owner, item.kind, item.embedding, item.fingerprint, elsewhere, item.view);
     // A weak face match to an already-named person becomes a fresh object so it
     // appears on the Detections page again instead of being silently absorbed.
     if (!match && isVehicle(item.kind) && (item.confidence < NEW_VEHICLE_CONFIDENCE
@@ -365,12 +366,13 @@ export class DetectionLoop {
       : createObject(owner, item.kind, item.embedding, item.fingerprint, candidate
         ? { objectId: candidate.object.id, score: candidate.score }
         : null);
-    const wasPresent = standing ? spot.stayed : before.has(object.id);
+    const returned = isVehicle(item.kind) && this.parked.departed(camera.id, object.id);
+    const wasPresent = !returned && (Boolean(standing) || before.has(object.id));
     present.add(object.id);
     const place = isVehicle(item.kind) && this.parked.remember(camera.id, object.id, item, now, spot?.moved);
     // Do not replace a parked car's signature while a possible replacement
     // is still being evaluated.
-    if (match && (!isVehicle(item.kind) || place)) {
+    if (place || (match && !isVehicle(item.kind))) {
       updateObjectSignature(object.id, item.embedding, item.fingerprint, seenAt, place);
     }
 
@@ -397,7 +399,7 @@ export class DetectionLoop {
       sightingGapMs: getSetting('detection.sightingGapMs', 60_000),
       alertCooldownMs: getSetting('detection.alertCooldownMs', 300_000),
       wasPresent,
-      returned: Boolean(standing && !spot.stayed),
+      returned,
       zoneName: zone ? zone.name : null,
       zoneColor: zone ? zone.color : null,
     });

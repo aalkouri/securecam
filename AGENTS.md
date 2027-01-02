@@ -297,7 +297,11 @@ stable views spanning at least 45 seconds establish a vacancy. Darkness,
 missed scans and outages alone cannot. The reference grid and departure
 time stay server-side in `objects.vehicle_place` across restarts. The 72-hour
 expiry starts only after a departure. A quick exit and return or one entirely
-off camera may therefore be missed. A returning vehicle must match by looks.
+off camera may therefore be missed. After a confirmed vacancy use the normal
+vehicle identity search (above 0.80), never just an outline, paint or location.
+Start the parking count again even on a successful return. Contradictory
+paint across the centre of a clear vehicle crop vetoes a match. A colour
+change alone during continuous parking cannot establish a new visit.
 Nearby movement within 30 seconds can also match by distinctive paint layout
 and brightness pattern when size and shape agree and the two are never seen
 side by side. Neutral vehicles do not use this extra comparison.

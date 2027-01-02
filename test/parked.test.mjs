@@ -302,6 +302,42 @@ test('a different occupant of a cleared bay gets a separate record', async () =>
   assert.deepEqual(records(), { sightings: 6, vehicles: 2 });
 });
 
+test('neither a similar outline nor moderate re-ID can reclaim an empty bay', async () => {
+  await frames(3, full, { ...seen(bay, direction(1)), outline: direction(1) });
+  await frames(15, empty);
+  const second = direction(0.28);
+  await frames(3, full, { ...seen(bay, second), outline: direction(0.35) });
+  await frames(15, empty);
+  loop = new DetectionLoop();
+  const third = second.map(n => n * 0.7);
+  third[2] = Math.sqrt(1 - 0.7 ** 2);
+  await frames(3, full, seen(bay, third));
+  assert.deepEqual(records(), { sightings: 9, vehicles: 3 });
+});
+
+test('a strong match with conflicting body paint cannot overwrite an older vehicle', async () => {
+  await parkAndName();
+  await frames(50, red, seen(bay, direction(0.92)));
+  assert.deepEqual(records(), { sightings: 3, vehicles: 1 });
+  await frames(15, empty);
+  loop = new DetectionLoop();
+  await frames(3, red, seen(bay, direction(0.92)));
+  assert.deepEqual(records(), { sightings: 6, vehicles: 2 });
+  assert.equal(db.listObjects(1, 'car', true).find(o => o.named).sightings, 3);
+});
+
+test('a returning vehicle passing through does not inherit a previous parking decision', async () => {
+  await parkAndName();
+  await frames(15, empty);
+  await frames(1, full, seen(bay, direction(1)));
+  assert.deepEqual(records(), { sightings: 4, vehicles: 1 });
+  assert.deepEqual(loop.parked.standing(camera.id, now), []);
+  minutes(4);
+  loop = new DetectionLoop();
+  await frames(3, full, seen(bay, direction(0.45)));
+  assert.deepEqual(records(), { sightings: 7, vehicles: 2 });
+});
+
 test('a distinctive vehicle edging forward stays one record despite a changed view', async () => {
   await frames(3, red, seen([200, 44, 100, 47], direction(1)));
   minutes(0.25);

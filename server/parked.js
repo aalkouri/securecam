@@ -8,7 +8,7 @@
 // where one is parked is that vehicle, and only a steady run of pictures that
 // look like something else makes it a new one.
 
-import { describeView, matchingPaint, vacancyEvidence } from './parking-view.js';
+import { conflictingPaint, describeView, matchingPaint, vacancyEvidence } from './parking-view.js';
 
 const VEHICLES = new Set(['car', 'truck', 'bus', 'motorcycle', 'bicycle']);
 const SAME_PLACE = 0.6; // overlap of the boxes; neighbours measured 0.31 at most
@@ -190,31 +190,36 @@ export class ParkedVehicles {
       .map((spot) => spot.objectId);
   }
 
-  // Which known vehicle stands where this one was detected? `stayed` tells
-  // whether it was there all along. Null when it is not a known one.
+  departed(cameraId, objectId) {
+    return this.cameras.get(cameraId).spots.some(s => s.objectId === objectId && s.departedAt);
+  }
+
+  // Only track the same stay here. Once the space was empty, use the normal
+  // identity search across all vehicles, with no advantage for parking here.
   match(cameraId, item, now) {
     const spot = this.nearest(cameraId, item.bbox);
     if (!spot) return this.moved(cameraId, item, now);
+    if (spot.departedAt) return null;
     const { scan } = this.cameras.get(cameraId);
-    const known = looksKnown(spot, item, now) || spot.looks.some(l => matchingPaint(l.view, item.view));
+    const conflict = conflictingPaint(spot.view, item.view);
+    const known = !conflict && (looksKnown(spot, item, now) || spot.looks.some(l => matchingPaint(l.view, item.view)));
     const parked = spot.hits >= PARKED_HITS;
-    if (spot.departedAt) {
-      // After a confirmed vacancy the location alone cannot identify the
-      // next occupant, even if it parks in exactly the same spot.
-      if (!spot.looks.some(l => similar(l.embedding, item.embedding, SAME_LOOK)
-        || similar(l.outline, item.outline, SAME_OUTLINE) || matchingPaint(l.view, item.view))) return null;
-      return { objectId: spot.objectId, stayed: false };
-    }
     if (!known && !parked) return null;
     const away = now - spot.seenAt;
-    if (known || away < CONTINUOUS_MS) {
-      // Never out of view, so this is simply another way it can look. But after
-      // an absence the strangers are counted on until something is recognised.
-      if (known || !spot.strangers) spot.strangers = 0;
-      else if (spot.strangerScan !== scan) { spot.strangers += 1; spot.strangerScan = scan; }
-    } else Object.assign(spot, { strangers: 1, strangerScan: scan, strangeSince: now });
+    // A reflection or a passing car in front of an occupied bay must not
+    // replace its reference or start a second visit.
+    if (conflict && !spot.strangers && away < CONTINUOUS_MS) {
+      spot.seenAt = now;
+      return { obscured: true };
+    }
+    if (known) spot.strangers = 0;
+    else if (away >= CONTINUOUS_MS) Object.assign(spot, { strangers: 1, strangerScan: scan, strangeSince: now });
+    else if (spot.strangers && spot.strangerScan !== scan) {
+      spot.strangers += 1;
+      spot.strangerScan = scan;
+    }
     if (spot.strangers >= STRANGERS && now - spot.strangeSince >= STRANGER_MS) return null;
-    return { objectId: spot.objectId, stayed: true };
+    return { objectId: spot.objectId };
   }
 
   // A vehicle seen moments ago close to here, and not in this picture, that
@@ -224,6 +229,7 @@ export class ParkedVehicles {
     let best = null;
     for (const spot of camera.spots) {
       if (spot.departedAt || spot.scan === camera.scan || now - spot.seenAt > MOVED_MS) continue;
+      if (conflictingPaint(spot.view, item.view)) continue;
       if (camera.visible.some(box => box !== item.bbox && agrees(spot, box))) continue;
       for (const box of spot.boxes) {
         const { score } = overlap(box, item.bbox);
@@ -237,13 +243,14 @@ export class ParkedVehicles {
         if (!best || score > best.score) best = { spot, score };
       }
     }
-    return best ? { objectId: best.spot.objectId, stayed: true, moved: true } : null;
+    return best ? { objectId: best.spot.objectId, moved: true } : null;
   }
 
   remember(cameraId, objectId, item, now, moved = false) {
     const camera = this.cameras.get(cameraId);
     const here = (spot) => agrees(spot, item.bbox) > 0;
-    const known = camera.spots.find((spot) => spot.objectId === objectId && (moved || here(spot)));
+    // Even a correctly identified return must earn its own parking history.
+    const known = camera.spots.find((spot) => !spot.departedAt && spot.objectId === objectId && (moved || here(spot)));
     if (known && moved) {
       // Keep the vehicle's earlier views, but release the old position.
       known.boxes = [item.bbox];

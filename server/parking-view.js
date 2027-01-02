@@ -60,6 +60,35 @@ export function matchingPaint(a, b) {
     correlation(a.colour, b.colour) >= 0.9 && correlation(a.contrast, b.contrast) >= 0.4;
 }
 
+// Compare the centre of the doors, away from lights, wheels and the road.
+// Only veto a strong disagreement across most of the patch. A dark or
+// washed-out view does not tell us what colour the vehicle is.
+function bodyPaint(view) {
+  if (!view?.clear) return null;
+  let pale = 0;
+  const vivid = [0, 0, 0];
+  for (let y = 3; y <= 5; y++) {
+    for (let x = 3; x <= 8; x++) {
+      const i = (y * COLS + x) * 3;
+      const rgb = view.grid.subarray(i, i + 3);
+      const max = Math.max(...rgb);
+      const min = Math.min(...rgb);
+      if (min >= 100 && max < 250 && max - min < 65) pale++;
+      if (max - min >= 85) vivid[rgb.indexOf(max)]++;
+    }
+  }
+  if (pale >= 12) return 'pale';
+  const channel = vivid.findIndex(n => n >= 12);
+  return channel < 0 ? null : channel;
+}
+
+export function conflictingPaint(a, b) {
+  const first = bodyPaint(a);
+  if (first === null) return false;
+  const second = bodyPaint(b);
+  return second !== null && first !== second;
+}
+
 // A detector miss alone tells us nothing. Require a visibly different scene
 // that stays steady in the same patch across several unobstructed frames.
 export function vacancyEvidence(occupied, current, previous, now, maxGap) {

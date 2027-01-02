@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './store.js';
+import { conflictingPaint, describeView } from './parking-view.js';
 import {
   PARKED_HITS, REMEMBER_MS, isVehicle, parkedFromHistory, passingWindow, unchangedBox,
 } from './parked.js';
@@ -963,23 +964,28 @@ function matchesKind(kind, score) {
 // Pick the closest known object that is confident enough to absorb this image.
 // Objects are only ever matched against the same account's objects. `except` are
 // the ids of objects known to be somewhere else.
-export function findMatch(ownerId, kind, embedding, fingerprint, except = new Set()) {
+export function findMatch(ownerId, kind, embedding, fingerprint, except = new Set(), view = null) {
+  function paintConflict(row) {
+    if (!view || !row.vehicle_place) return false;
+    const grid = json(row.vehicle_place, null)?.grid;
+    return grid && conflictingPaint(describeView(Buffer.from(grid, 'base64')), view);
+  }
   const candidates = db.prepare(`SELECT * FROM objects WHERE owner_id = ? AND kind = ? AND archived = 0
     AND (embedding IS NOT NULL OR fingerprint IS NOT NULL)`).all(ownerId, kind);
   let best = null;
   for (const row of candidates) {
     if (except.has(row.id)) continue;
     const score = scoreRow(row, kind, embedding, fingerprint);
-    if (!matchesKind(kind, score)) continue;
+    if (!matchesKind(kind, score) || paintConflict(row)) continue;
     if (!best || score > best.score) best = { object: objectRow(row), score };
   }
-  const examples = db.prepare(`SELECT e.object_id, e.embedding, e.fingerprint
+  const examples = db.prepare(`SELECT e.object_id, e.embedding, e.fingerprint, o.vehicle_place
     FROM object_examples e JOIN objects o ON o.id = e.object_id
     WHERE o.owner_id = ? AND o.kind = ? AND o.archived = 0`).all(ownerId, kind);
   for (const row of examples) {
     if (except.has(row.object_id)) continue;
     const score = scoreRow(row, kind, embedding, fingerprint);
-    if (!matchesKind(kind, score) || (best && score <= best.score)) continue;
+    if (!matchesKind(kind, score) || (best && score <= best.score) || paintConflict(row)) continue;
     best = { object: getObject(row.object_id, ownerId), score };
   }
   return best;
